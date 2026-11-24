@@ -1,0 +1,22 @@
+# One image for mcp and collector (target prod) and for tests/lint (target dev).
+FROM python:3.13.18-slim-bookworm AS base
+COPY --from=ghcr.io/astral-sh/uv:0.13.9 /uv /usr/local/bin/uv
+# The venv lives outside /app so the dev bind mount does not hide it.
+ENV UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PATH=/opt/venv/bin:$PATH \
+    PYTHONUNBUFFERED=1
+WORKDIR /app
+COPY pyproject.toml uv.lock ./
+
+FROM base AS dev
+RUN uv sync --locked
+CMD ["sleep", "infinity"]
+
+FROM base AS prod
+RUN uv sync --locked --no-dev
+COPY . .
+RUN useradd --uid 1000 --create-home app
+USER 1000

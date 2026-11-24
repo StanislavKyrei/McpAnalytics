@@ -249,7 +249,7 @@ CREATE TABLE tool_calls (
 );
 
 CREATE TABLE state (key text PRIMARY KEY, value jsonb NOT NULL);
-CREATE TABLE schema_migrations (version text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());
+-- schema_migrations (version int PRIMARY KEY, name text, applied_at timestamptz) создаёт сам раннер миграций (app/common/migrate.py), не 001_init.sql
 ```
 
 **Ключи `state` и значения по умолчанию.** `poll_minutes` 20 · `history_days` 30 · `recheck_hours` 6 · `recheck_days` 3 · `join_per_day` 10 · `flood_wait_max_s` 30 · `flood_until` · `dup_similarity` 0,8 · `dup_window_days` 7 · `page_chars` 40000 · `page_per_channel` 15 · `mode_chars` {full: 1200, brief: 300, headlines: 120} · `card_max` 3500 · `head_max` 800 · `topic_soft` 4500 · `topic_max` 6000 · `dossier_channel_max` 40000 · `unread_warn` 300 · `timezone` Asia/Tbilisi · `last_pass` · `backup_pulled_at` · `guide` (текст правил, переопределяет файл `mcp/guide.md`, если задан).

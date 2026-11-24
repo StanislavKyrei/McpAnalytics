@@ -1,0 +1,34 @@
+[project]
+name = "tg-reader"
+version = "0.1.0"
+description = "Telegram channel reader for Claude chat: collector + MCP server"
+requires-python = ">=3.13,<3.14"
+dependencies = [
+    "mcp==2.3.0",
+    "Telethon==1.46.0",
+    "psycopg[binary]==3.3.9",
+    "psycopg-pool==3.3.3",
+    "uvicorn==0.54.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-xdist==3.8.0",
+    "ruff==0.17.6",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--strict-markers"

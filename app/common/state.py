@@ -1,0 +1,55 @@
+"""Tunable numbers and service marks in the `state` table (key -> jsonb).
+
+Every key has its default here; a row overrides it. The caller owns the transaction.
+"""
+
+from typing import Any
+
+from psycopg import AsyncConnection
+from psycopg.types.json import Jsonb
+
+# Concept «База данных» -> «Ключи state». None = no value until someone writes it.
+DEFAULTS: dict[str, Any] = {
+    "poll_minutes": 20,
+    "history_days": 30,
+    "recheck_hours": 6,
+    "recheck_days": 3,
+    "join_per_day": 10,
+    "flood_wait_max_s": 30,
+    "flood_until": None,
+    "dup_similarity": 0.8,
+    "dup_window_days": 7,
+    "page_chars": 40000,
+    "page_per_channel": 15,
+    "mode_chars": {"full": 1200, "brief": 300, "headlines": 120},
+    "card_max": 3500,
+    "head_max": 800,
+    "topic_soft": 4500,
+    "topic_max": 6000,
+    "dossier_channel_max": 40000,
+    "unread_warn": 300,
+    "timezone": "Asia/Tbilisi",
+    "last_pass": None,
+    "backup_pulled_at": None,
+    "guide": None,
+}
+
+
+async def get_state(conn: AsyncConnection, key: str) -> Any:
+    """The stored value of `key`, or its default if there is no row."""
+    cur = await conn.execute("SELECT value FROM state WHERE key = %s", (key,))
+    row = await cur.fetchone()
+    if row is not None:
+        return row[0]
+    if key not in DEFAULTS:
+        raise KeyError(f"Unknown state key {key!r}. Add it to state.DEFAULTS.")
+    return DEFAULTS[key]
+
+
+async def set_state(conn: AsyncConnection, key: str, value: Any) -> None:
+    """Insert or replace the value of `key` (any JSON-serializable value)."""
+    await conn.execute(
+        "INSERT INTO state (key, value) VALUES (%s, %s)"
+        " ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+        (key, Jsonb(value)),
+    )

@@ -1,0 +1,98 @@
+name: tg-reader
+
+x-logging: &logging
+  driver: local
+  options:
+    max-size: 10m
+    max-file: "5"
+
+services:
+  postgres:
+    image: postgres:18.7
+    restart: unless-stopped
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "work_mem=8MB", "-c", "max_connections=20"]
+    environment:
+      POSTGRES_DB: tgreader
+      POSTGRES_USER: tgreader
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local-only}
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tgreader -d tgreader"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    mem_limit: 512m
+    logging: *logging
+
+  mcp:
+    build:
+      context: .
+      target: prod
+    restart: unless-stopped
+    init: true
+    # Applies pending migrations, then serves /mcp and /healthz on 8000 (internal network only).
+    command: ["python", "-m", "app.mcp"]
+    environment:
+      DATABASE_URL: postgresql://tgreader:${POSTGRES_PASSWORD:-local-only}@postgres:5432/tgreader
+    expose:
+      - "8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=4)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    depends_on:
+      postgres:
+        condition: service_healthy
+    mem_limit: 256m
+    logging: *logging
+
+  caddy:
+    profiles: [prod]
+    image: caddy:2.11.9
+    restart: unless-stopped
+    # HTTPS for MCP_DOMAIN; access rules in Caddyfile (docs/architecture/deploy.md).
+    # Secrets are empty without .env; ops/deploy.sh (1.9) refuses secrets under 32 chars.
+    environment:
+      MCP_DOMAIN: ${MCP_DOMAIN:-localhost}
+      ALLOWED_IPS: ${ALLOWED_IPS:-160.79.104.0/21}
+      MCP_PATH_SECRET: ${MCP_PATH_SECRET:-}
+      MCP_TOKEN: ${MCP_TOKEN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddydata:/data
+    depends_on:
+      - mcp
+    mem_limit: 128m
+    logging: *logging
+
+  dev:
+    profiles: [dev]
+    build:
+      context: .
+      target: dev
+    init: true
+    volumes:
+      - .:/app
+    environment:
+      # Tests create and drop their own temp databases through this admin URL.
+      TEST_ADMIN_URL: postgresql://tgreader:${POSTGRES_PASSWORD:-local-only}@postgres:5432/postgres
+      # `pytest -n auto` would start one worker per CPU; postgres allows 20 connections.
+      PYTEST_XDIST_AUTO_NUM_WORKERS: "4"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    logging: *logging
+
+volumes:
+  pgdata:
+  caddydata:

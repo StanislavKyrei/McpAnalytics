@@ -1,0 +1,46 @@
+# MCP entry point. Env (from .env via docker-compose.yml): MCP_DOMAIN, ALLOWED_IPS
+# (space-separated CIDRs), MCP_PATH_SECRET and MCP_TOKEN (32+ chars, checked by ops/deploy.sh).
+# Only requests from ALLOWED_IPS that carry a secret reach mcp; everything else gets 404.
+# Request paths (may hold the secret) and Authorization never reach the logs.
+{
+	# Error logs (e.g. a failed proxy) also carry the request: same filter as the access log.
+	log default {
+		format filter {
+			request>uri delete
+			request>headers>Authorization delete
+		}
+	}
+}
+
+{$MCP_DOMAIN} {
+	log {
+		format filter {
+			request>uri delete
+			request>headers>Authorization delete
+		}
+	}
+
+	# Secret in the path: /<MCP_PATH_SECRET>/mcp -> mcp:8000/mcp
+	@path_secret {
+		remote_ip {$ALLOWED_IPS}
+		path /{$MCP_PATH_SECRET}/mcp
+	}
+	handle @path_secret {
+		uri strip_prefix /{$MCP_PATH_SECRET}
+		reverse_proxy mcp:8000
+	}
+
+	# Secret in a header: /mcp with Authorization: Bearer <MCP_TOKEN>
+	@bearer {
+		remote_ip {$ALLOWED_IPS}
+		path /mcp
+		header Authorization "Bearer {$MCP_TOKEN}"
+	}
+	handle @bearer {
+		reverse_proxy mcp:8000
+	}
+
+	handle {
+		respond 404
+	}
+}

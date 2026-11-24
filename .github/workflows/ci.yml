@@ -1,0 +1,22 @@
+# Tests, lint and the prod image build on every push. No secrets: the stack
+# runs on the compose defaults (`${VAR:-...}`), exactly as locally.
+name: ci
+
+on: push
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Start dev stack
+        run: docker compose --profile dev up -d --build dev
+      - name: Lint
+        run: docker compose exec -T dev sh -c "ruff check . && ruff format --check ."
+      - name: Tests
+        run: docker compose exec -T dev pytest -q -n auto
+      - name: Build prod image
+        run: docker build --target prod -t tg-reader:ci .
