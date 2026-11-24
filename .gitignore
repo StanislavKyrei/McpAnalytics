@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+*.session
+*.session-journal
+__pycache__/
+.venv/
+.pytest_cache/
+.ruff_cache/
+backups/
+channels.csv
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
