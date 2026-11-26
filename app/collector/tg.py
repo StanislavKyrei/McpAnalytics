@@ -29,6 +29,7 @@ READS = frozenset(
         "GetChannelsRequest",
         "GetFullChannelRequest",
         "ResolveUsernameRequest",
+        "GetUsersRequest",  # the session probe at the start of a pass (`poll.py` `run_pass`)
     }
 )
 # Exactly the four write calls of Hard rule 3. Adding one is not allowed.

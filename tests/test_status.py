@@ -7,6 +7,7 @@ from math import ceil
 
 import pytest
 
+from app.collector import joins
 from app.common.db import connect
 from app.common.state import set_state
 from app.mcp.tools.fetch_new import render as fetch_new
@@ -177,6 +178,18 @@ async def test_stale_pass_and_past_flood(db):
     assert (await render(db, NOW)).splitlines()[3].endswith("idle > 700 min: no")
 
 
+async def test_failed_pass(db):
+    """A pass with `fatal` (dead session) says FAILED and names `ops/login.sh` (N9)."""
+    at = NOW - timedelta(minutes=12)  # 09:00 in Tbilisi
+    last = {"at": at.isoformat(), "new_posts": 0, "errors": {}}
+    await set_state(db, "last_pass", last | {"fatal": "AuthKeyUnregisteredError"})
+    head = (await render(db, NOW)).splitlines()[0]
+    assert (
+        " · last pass 09:00 (FAILED: AuthKeyUnregisteredError; check the session: ops/login.sh)"
+        " · flood: none" in head
+    )
+
+
 async def test_joins_line(db):
     """Queue = `QUEUED` (no pending request, not a member); joins by `joined_at` in 24 h;
     an active join flood of another local day; the limit from `state.join_per_day`."""
@@ -248,6 +261,25 @@ async def test_paused_and_archived_not_counted(db):
     lines = (await render(db, NOW)).splitlines()
     assert lines[2].startswith("unread 1 posts in 1 channels (ads hidden: 0) · full ≈ ")
     assert lines[3:5] == ["  Экономика 1: econ_x 1", "errors: none · collector idle > 60 min: yes"]
+
+
+async def test_loading_channels_not_counted(db):
+    """N8: posts of `new` and `joining` channels (history loading, no read mark yet) are not
+    counted; `active` after `READ_ALL` (end of history) has nothing unread."""
+    econ = await channel(db, "econ_x", ["Экономика"])
+    fresh = await channel(db, "fresh_n", ["Экономика"], status="new")
+    loading = await channel(db, "load_j", ["Экономика"], status="joining")
+    await post(db, econ, 1)
+    for cid in (fresh, loading):
+        await post(db, cid, 1)
+        await post(db, cid, 2, is_ad=True)
+    lines = (await render(db, NOW)).splitlines()
+    assert lines[2].startswith("unread 1 posts in 1 channels (ads hidden: 0) · full ≈ ")
+    assert lines[3] == "  Экономика 1: econ_x 1"
+
+    await db.execute(joins.READ_ALL, {"ch": loading, "last": 2})
+    await db.execute(joins.ACTIVATE, (loading,))
+    assert [(r.name, r.posts, r.ads) for r in await unread_channels(db)] == [("econ_x", 1, 0)]
 
 
 def text(chars: int, seed: int = 0) -> str:
@@ -411,3 +443,18 @@ async def test_no_plan_for_one_part(db):
 async def test_bad_args(db, args, what):
     out = await status(db, **args)
     assert out.startswith(f"ERROR bad_args: {what}. ") and "\n" not in out
+
+
+@pytest.mark.parametrize("status", ["paused", "archived"])
+async def test_duplicate_of_unreadable_original_counts(db, status):
+    """N12: a duplicate of an unread original in a `paused` or `archived` channel is counted;
+    of an `active` original it stays hidden."""
+    gone = await channel(db, "old_arch", status=status)
+    econ = await channel(db, "econ_x")
+    rates = await channel(db, "rates_y")
+    await post(db, rates, 1, dup_of=await post(db, gone, 1))
+    await post(db, rates, 2, dup_of=await post(db, econ, 1))
+    assert [(r.name, r.posts) for r in await unread_channels(db)] == [
+        ("econ_x", 1),
+        ("rates_y", 1),
+    ]

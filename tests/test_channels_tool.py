@@ -103,6 +103,18 @@ async def test_list_queue_waits(db):
     assert REQUESTED == joins.REQUESTED  # the MCP copy of the collector's text
 
 
+async def test_list_unread_only_of_readable(db):
+    """N8: `unread` counts posts only of `active`/`error` channels; others show `unread 0`."""
+    for status in ("active", "error", "new", "joining", "paused", "archived"):
+        cid = await channel(db, f"{status}_x", status=status)
+        await post(db, cid, 1)
+    out = await _list(db, DAY)
+    for status in ("active", "error", "new", "joining", "paused", "archived"):
+        n = 1 if status in ("active", "error") else 0
+        line = rf"^#\d+ {status}_x · {status} · (?:.* · )?unread {n} · "
+        assert re.search(line, out, re.M), status
+
+
 async def test_list_empty(db):
     assert await channels(db, "list") == "channels 0"
 

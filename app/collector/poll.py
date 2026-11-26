@@ -1,13 +1,17 @@
 """Poll loop: one pass every `state.poll_minutes` or on `NOTIFY channel_changed`.
 
-A pass: skipped while `now < flood_until`; `joins.process` (archived left, new joined);
+A pass: skipped while `now < flood_until`; the session probe (`GetUsersRequest` of the account
+itself, a read): any failure but `FloodStop` (a dead session: `AuthKeyUnregisteredError`) fails
+the pass at once, `state.last_pass` gets `fatal` = the class name, no ping goes out (the
+healthcheck turns red); then `joins.process` (archived left, new joined);
 `active` channels -> messages with id > `last_collected_id`, oldest first, in batches of
 `batch_size`, each batch upserted and `last_collected_id` moved in one transaction (a failure
 resumes from there next pass). Then, once per `recheck_hours`, `recheck.check_channels`
 (username, title, membership) and `recheck` of recent posts of channels still active. A
-failing channel gets its error on the row and in `state.last_pass`; the pass goes on.
-`FloodStop` ends the pass (an unfinished recheck reruns next pass). Then `state.last_pass` and
-the healthcheck ping.
+failing channel gets its error on the row and in `state.last_pass`; the pass goes on. Any
+other recheck failure -> `last_pass.errors["recheck"]` = class name, the recheck stays due.
+`FloodStop` (also on the probe) ends the pass (an unfinished recheck reruns next pass). Then
+`state.last_pass` and the healthcheck ping.
 """
 
 import asyncio
@@ -23,7 +27,8 @@ from psycopg_pool import AsyncConnectionPool
 from telethon import TelegramClient
 from telethon.errors import ChannelInvalidError, ChannelPrivateError
 from telethon.tl.functions.messages import GetHistoryRequest
-from telethon.tl.types import InputPeerChannel
+from telethon.tl.functions.users import GetUsersRequest
+from telethon.tl.types import InputPeerChannel, InputUserSelf
 
 from app.collector import recheck
 from app.collector.joins import CLOSED, process
@@ -141,13 +146,26 @@ async def run_pass(
     ping: Ping = no_ping,
     now: Callable[[], datetime] = _utcnow,
 ) -> bool:
-    """One pass; returns False if skipped because of `flood_until`."""
+    """One pass; returns False if skipped because of `flood_until`.
+
+    A failed probe writes `last_pass` with `fatal` and returns True without joins and ping.
+    """
     if tg.flood_until is not None and now() < tg.flood_until:
         log.info("pass skipped: Telegram calls paused until %s", tg.flood_until.isoformat())
         return False
     new = 0
     errors: dict[str, str] = {}
     try:
+        try:
+            await tg.call(GetUsersRequest(id=[InputUserSelf()]))  # session probe, a read
+        except FloodStop:
+            raise
+        except Exception as e:
+            fatal = type(e).__name__
+            async with pool.connection() as conn:
+                await write_last_pass(conn, now(), 0, {}, fatal=fatal)
+            log.error("pass failed: session check raised %s; run ops/login.sh", fatal)
+            return True
         errors |= await joins(tg, pool)
         async with pool.connection() as conn:
             batch = await get_state(conn, "batch_size")
@@ -164,23 +182,29 @@ async def run_pass(
                 errors[row[4]] = await _fail(pool, row[0], e)
                 log.warning("channel %s failed: %s", row[4], errors[row[4]])
         if start is not None:
-            began, changed = now(), 0
-            errors |= await recheck.check_channels(tg, pool, batch)
-            async with pool.connection() as conn:  # the check may have moved channels out
-                active = {r[0] for r in await (await conn.execute(ACTIVE)).fetchall()}
-            for row in rows:
-                if row[0] in failed or row[0] not in active:
-                    continue
-                try:
-                    changed += await recheck.recheck(tg, pool, row, start, batch, now())
-                except FloodStop:
-                    raise
-                except Exception as e:
-                    errors[row[4]] = await _fail(pool, row[0], e)
-                    log.warning("channel %s recheck failed: %s", row[4], errors[row[4]])
-            async with pool.connection() as conn:
-                await recheck.done(conn, began)
-            log.info("recheck done: %d posts edited or deleted", changed)
+            try:
+                began, changed = now(), 0
+                errors |= await recheck.check_channels(tg, pool, batch)
+                async with pool.connection() as conn:  # the check may have moved channels out
+                    active = {r[0] for r in await (await conn.execute(ACTIVE)).fetchall()}
+                for row in rows:
+                    if row[0] in failed or row[0] not in active:
+                        continue
+                    try:
+                        changed += await recheck.recheck(tg, pool, row, start, batch, now())
+                    except FloodStop:
+                        raise
+                    except Exception as e:
+                        errors[row[4]] = await _fail(pool, row[0], e)
+                        log.warning("channel %s recheck failed: %s", row[4], errors[row[4]])
+                async with pool.connection() as conn:
+                    await recheck.done(conn, began)
+                log.info("recheck done: %d posts edited or deleted", changed)
+            except FloodStop:
+                raise
+            except Exception as e:  # not one channel's failure: the recheck stays due (N11)
+                errors["recheck"] = type(e).__name__
+                log.warning("recheck failed (%s)", errors["recheck"])
     except FloodStop as e:
         log.warning("pass stopped: Telegram calls paused until %s", e.until.isoformat())
     async with pool.connection() as conn:

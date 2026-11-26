@@ -403,6 +403,55 @@ async def test_errors_are_fixed_texts_without_invite_hash(pool, caplog):
         assert await get_state(conn, "flood_until") is None
 
 
+async def test_transient_errors_keep_queue_and_retry(pool, caplog):
+    invited = await add(pool, invite=f"+{SECRET}1")
+    named = await add(pool, "named")
+    expired = await add(pool, invite=f"+{SECRET}2")
+    async with pool.connection() as conn:
+        await set_state(conn, "join_per_pass", 5)
+    client = FakeClient()
+    down = True
+
+    def check(r):
+        if r.hash.endswith("2"):
+            raise InviteHashExpiredError(r)
+        if down:
+            raise ConnectionError(f"reset {r.hash}")
+        return ChatInvite(title="t", photo=PhotoEmpty(id=0), participants_count=0, color=0)
+
+    def join(r):
+        if down:
+            raise ConnectionError("reset")
+        return telegram.join(r)
+
+    telegram = Telegram(client, {"named": 2}, members=set())
+    client.handlers |= {
+        "CheckChatInviteRequest": check,
+        "JoinChannelRequest": join,
+        "ImportChatInviteRequest": lambda r: SimpleNamespace(chats=[tg_channel(1)]),
+    }
+    caplog.set_level(logging.DEBUG)
+    errors = await run(client, pool)
+    assert errors == {
+        f"#{invited}": "ConnectionError",
+        "named": "ConnectionError",
+        f"#{expired}": EXPIRED,
+    }
+    assert (await row(pool, invited))[:2] == ("new", "ConnectionError")  # still queued
+    assert (await row(pool, named))[:3] == ("joining", "ConnectionError", 2)
+    assert (await row(pool, expired))[:2] == ("error", EXPIRED)
+    assert SECRET not in caplog.text
+
+    down = False
+    client.calls.clear()
+    assert await run(client, pool, NOW + timedelta(hours=2)) == {}
+    assert "ImportChatInviteRequest" in client.names and "JoinChannelRequest" in client.names
+    assert (await row(pool, invited))[:3] == ("active", None, 1)
+    assert (await row(pool, named))[:3] == ("active", None, 2)
+    assert (await row(pool, expired))[:2] == ("error", EXPIRED)
+    assert SECRET not in caplog.text
+
+
 async def test_join_flood_keeps_queue_and_loads_members(pool):
     a = await add(pool, "a")
     b = await add(pool, "b", tg_id=2)  # already a member
@@ -471,14 +520,14 @@ async def test_failed_leave_keeps_member_and_others_leave(pool):
 
     def leave(r):
         if r.channel.channel_id == 1:
-            raise ChannelPrivateError(r)
+            raise RuntimeError("boom")
         return telegram.leave(r)
 
     client.handlers["LeaveChannelRequest"] = leave
-    assert await run(client, pool) == {"broken": CLOSED}
+    assert await run(client, pool) == {"broken": OTHER}
     assert client.names == ["LeaveChannelRequest"] * 2
     flags = "SELECT status, member, error FROM channels WHERE id = %s"
-    assert await one(pool, flags, (broken,)) == ("archived", True, CLOSED)
+    assert await one(pool, flags, (broken,)) == ("archived", True, OTHER)
     assert await one(pool, flags, (gone,)) == ("archived", False, None)
     assert telegram.members == {1}
 
@@ -487,6 +536,26 @@ async def test_failed_leave_keeps_member_and_others_leave(pool):
     assert await run(client, pool) == {}
     assert [c.channel.channel_id for c in client.calls] == [1]
     assert await one(pool, flags, (broken,)) == ("archived", False, None)
+
+
+async def test_leave_of_closed_channel_counts_as_left(pool, caplog):
+    closed = await add(pool, "closed", status="archived", tg_id=1, member=True)
+    client = FakeClient()
+
+    def leave(r):
+        raise ChannelPrivateError(r)
+
+    client.handlers["LeaveChannelRequest"] = leave
+    with caplog.at_level(logging.INFO, logger=joins.__name__):
+        assert await run(client, pool) == {}  # not in `last_pass.errors` (N16)
+    assert client.names == ["LeaveChannelRequest"]
+    flags = "SELECT status, member, error FROM channels WHERE id = %s"
+    assert await one(pool, flags, (closed,)) == ("archived", False, None)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    client.calls.clear()
+    await run(client, pool)
+    assert client.names == []  # no leave retried every pass
 
 
 @pytest.mark.parametrize(

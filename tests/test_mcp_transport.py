@@ -206,6 +206,48 @@ def test_strip_texts():
     }
 
 
+def test_strip_texts_hides_invites_everywhere():
+    """N14: an invite hash in any string argument, nested in dicts and lists, is hidden."""
+    args = {
+        "channel": "https://t.me/+SECRETa1",
+        "channels": ["econ_x", "t.me/joinchat/SECRET-b2", "telegram.me/+SECRET_c3"],
+        "query": "see www.T.me/+SECRETd4 now",
+        "items": [{"ref": "econ_x/1", "topic": ["http://t.me/joinchat/SECRETe5"]}],
+        "nested": {"deep": [["t.me/+SECRETf6"]], "n": 5},
+        "group": "t.me/econ_x",
+    }
+    out = strip_texts(args)
+    assert "SECRET" not in str(out)
+    assert out == {
+        "channel": "https://t.me/+<hidden>",
+        "channels": ["econ_x", "t.me/joinchat/<hidden>", "telegram.me/+<hidden>"],
+        "query": "see www.T.me/+<hidden> now",
+        "items": [{"ref": "econ_x/1", "topic": ["http://t.me/joinchat/<hidden>"]}],
+        "nested": {"deep": [["t.me/+<hidden>"]], "n": 5},
+        "group": "t.me/econ_x",
+    }
+
+
+INVITE_CALLS = {
+    "channel_posts": {"channel": "https://t.me/+SECRETa1"},
+    "fetch_new": {"channels": ["econ_x", "t.me/joinchat/SECRETb2"]},
+    "search": {"query": "нефть", "channels": ["telegram.me/+SECRETc3"]},
+    "memory_read": {"channels": ["https://t.me/+SECRETd4"]},
+}
+
+
+async def test_invites_not_logged(mcp_db):
+    """N14: invite links passed as `channel` / `channels` reach `tool_calls` without the hash."""
+    async with Client(mcp) as c:
+        for name, args in INVITE_CALLS.items():
+            await c.call_tool(name, args)
+    rows = await calls(mcp_db)
+    assert sorted(r[0] for r in rows) == sorted(INVITE_CALLS)
+    for _, args, *_ in rows:
+        assert "SECRET" not in str(args)
+        assert "<hidden>" in str(args)
+
+
 async def test_logged_texts_and_exception(db_commit, monkeypatch):
     """Texts never reach `args`; a raising tool is rolled back but still logged with ok=false."""
 
@@ -244,3 +286,21 @@ async def test_exception_text_hidden(mcp_db):
     text = " ".join(getattr(part, "text", "") for part in res.content)
     assert "secret detail" not in text
     assert await calls(mcp_db) == [("boom", {}, None, False, True)]
+
+
+async def test_db_error_text_hidden(mcp_db):
+    """N15: a real `CheckViolation` answers `isError` without the psycopg text or constraint."""
+
+    async def broken(conn) -> str:
+        await conn.execute("INSERT INTO cards (text, head) VALUES (repeat('x', 4000), 'h')")
+        return "OK"
+
+    t = MCPServer(name="t", lifespan=server.lifespan)
+    t.add_tool(logged("broken")(broken), structured_output=False)
+    async with Client(t) as c:
+        res = await c.call_tool("broken", {})
+    assert res.is_error
+    text = " ".join(getattr(part, "text", "") for part in res.content)
+    for leak in ("cards_text_check", "check constraint", "violates", "xxxx"):
+        assert leak not in text
+    assert await calls(mcp_db) == [("broken", {}, None, False, True)]

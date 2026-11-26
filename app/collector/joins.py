@@ -8,7 +8,9 @@ load the channel's `history_days` (else `state.history_days`) newest first, down
 `last_collected_id` if posts were collected before; a channel without them is marked read for
 every reader; status `active`.
 Failures -> one of the fixed texts of concept «Записи в Telegram», status `error`; a pending
-join request keeps `joining` and is not re-sent. `archived` -> `LeaveChannel` while `member`.
+join request keeps `joining` and is not re-sent. `TRANSIENT` failures keep the status (the channel
+stays queued and is retried next pass) with the class name in `error`.
+`archived` -> `LeaveChannel` while `member`; a channel closed for the account counts as left.
 `JoinFloodStop` (join-area flood) -> the channel waits in the queue without an error, leaves wait
 for the next pass; members already joined are still loaded.
 Invite hashes never reach logs, errors or exceptions: only fixed texts and class names do.
@@ -19,6 +21,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import psycopg
 from psycopg.rows import namedtuple_row
 from psycopg_pool import AsyncConnectionPool
 from telethon.errors import (
@@ -29,6 +32,9 @@ from telethon.errors import (
     InviteHashExpiredError,
     InviteHashInvalidError,
     InviteRequestSentError,
+    ServerError,
+    TimedOutError,
+    UnauthorizedError,
     UserChannelsTooMuchError,
     UsernameInvalidError,
     UsernameNotOccupiedError,
@@ -81,6 +87,8 @@ TEXTS = {
     UsernameNotOccupiedError: CLOSED,
     UsernameInvalidError: CLOSED,
 }
+# Network, Telegram server and DB hiccups: the channel stays queued with the class name (N10).
+TRANSIENT = (OSError, ServerError, TimedOutError, UnauthorizedError, psycopg.OperationalError)
 
 PENDING = """
 SELECT id, username, invite, tg_id, access_hash, error, member, last_collected_id,
@@ -266,8 +274,9 @@ class Joiner:
 async def leave_archived(tg: Tg, pool: AsyncConnectionPool) -> dict[str, str]:
     """`LeaveChannel` for every archived channel still marked `member`; errors by channel.
 
-    No membership lookup (N2): one leave per channel, success -> `member = false`; a failed one
-    keeps `member` and gets its text, the others still leave.
+    No membership lookup (N2): one leave per channel, success -> `member = false`; a `CLOSED`
+    failure counts as left (N16); another failed one keeps `member` and gets its text, the others
+    still leave.
     """
     async with pool.connection() as conn:
         rows = await (await conn.execute(ARCHIVED)).fetchall()
@@ -284,9 +293,15 @@ async def leave_archived(tg: Tg, pool: AsyncConnectionPool) -> dict[str, str]:
             log.info("leaving archived channels waits: joins paused until %s", e.until.isoformat())
             break
         except Exception as e:
-            errors[name] = error_text(e)
+            text = error_text(e)
+            if text == CLOSED:  # no leave possible: counts as left (N16)
+                async with pool.connection() as conn:
+                    await conn.execute(LEFT, (channel_id,))
+                log.info("archived channel %s closed: counted as left", name)
+                continue
+            errors[name] = text
             async with pool.connection() as conn:
-                await set_channel_error(conn, channel_id, errors[name])
+                await set_channel_error(conn, channel_id, text)
             log.warning("channel %s: leave failed: %s (%s)", name, errors[name], type(e).__name__)
     return errors
 
@@ -318,6 +333,11 @@ async def process(
             raise
         except JoinFloodStop as e:
             log.info("channel %s waits: joins paused until %s", name, e.until.isoformat())
+        except TRANSIENT as e:
+            errors[name] = type(e).__name__
+            async with pool.connection() as conn:
+                await set_channel_error(conn, channel_id, errors[name], None)
+            log.warning("channel %s waits: %s, retried next pass", name, errors[name])
         except Exception as e:
             text = error_text(e)
             status = "joining" if text == REQUESTED else "error"

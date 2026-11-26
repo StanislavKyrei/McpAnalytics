@@ -99,11 +99,17 @@ async def update_username(conn: AsyncConnection, channel_id: int, username: str 
 
 
 async def write_last_pass(
-    conn: AsyncConnection, at: datetime, new_posts: int, errors: dict[str, str]
+    conn: AsyncConnection,
+    at: datetime,
+    new_posts: int,
+    errors: dict[str, str],
+    fatal: str | None = None,
 ) -> None:
-    """`state.last_pass` = {at: ISO 8601 UTC, new_posts, errors: {channel: error text}}."""
-    await set_state(
-        conn,
-        "last_pass",
-        {"at": at.astimezone(UTC).isoformat(), "new_posts": new_posts, "errors": errors},
-    )
+    """`state.last_pass` = {at: ISO 8601 UTC, new_posts, errors: {channel: error text}}.
+
+    A failed pass (session probe) adds `fatal` = the exception class name; others lack the key.
+    """
+    value = {"at": at.astimezone(UTC).isoformat(), "new_posts": new_posts, "errors": errors}
+    if fatal is not None:
+        value["fatal"] = fatal
+    await set_state(conn, "last_pass", value)

@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from app.collector import joins
 from app.common.cursor import decode_cursor, encode_cursor
 from app.common.db import connect
 from app.common.state import set_state
@@ -27,8 +28,12 @@ async def one(conn, query: str, params: tuple = ()):
     return (await cur.fetchone())[0]
 
 
-async def channel(conn, username, groups=()) -> int:
-    cid = await one(conn, "INSERT INTO channels (username) VALUES (%s) RETURNING id", (username,))
+async def channel(conn, username, groups=(), status="active") -> int:
+    cid = await one(
+        conn,
+        "INSERT INTO channels (username, status) VALUES (%s, %s) RETURNING id",
+        (username, status),
+    )
     for grp in groups:
         await conn.execute("INSERT INTO channel_groups VALUES (%s, %s)", (cid, grp))
     return cid
@@ -280,6 +285,26 @@ async def test_paused_and_archived_left_out(db):
     assert "rates_y/1" in found and "old_arch/1" in found
 
 
+async def test_loading_channels_left_out(db):
+    """N8: posts of `new` and `joining` channels are not fetched, even by name; once `active`
+    after `READ_ALL` nothing of the loaded history is unread."""
+    econ = await channel(db, "econ_x")
+    fresh = await channel(db, "fresh_n", status="new")
+    loading = await channel(db, "load_j", status="joining")
+    for cid in (econ, fresh, loading):
+        await post(db, cid, 1, "Ставка ЦБ.")
+
+    fields, refs = parse(await fetch(db))
+    assert refs == ["econ_x/1"] and fields["left"] == 0 and fields["cursor"] == {econ: 1}
+    fields, refs = parse(await fetch(db, channels=[f"#{fresh}", f"#{loading}"]))
+    assert refs == [] and fields["left"] == 0 and fields["cursor"] == {}
+
+    await db.execute(joins.READ_ALL, {"ch": loading, "last": 1})
+    await db.execute(joins.ACTIVATE, (loading,))
+    fields, refs = parse(await fetch(db))
+    assert refs == ["econ_x/1"] and fields["left"] == 0 and fields["cursor"] == {econ: 1}
+
+
 @pytest.mark.parametrize(
     ("args", "code"),
     [
@@ -303,7 +328,8 @@ async def fill(conn) -> dict[str, int]:
     rates = await channel(conn, "rates_y", ["Экономика"])
     china = await one(
         conn,
-        "INSERT INTO channels (tg_id, title) VALUES (1234567, 'Китай вблизи') RETURNING id",
+        "INSERT INTO channels (tg_id, title, status) VALUES (1234567, 'Китай вблизи', 'active')"
+        " RETURNING id",
     )
     await conn.execute("UPDATE channels SET side = 'ru_independent' WHERE id = %s", (econ,))
     await conn.execute(
@@ -387,3 +413,19 @@ async def test_duplicate_hidden_until_original_read(db):
     out = await fetch(db)
     assert "[rates_y/5] 11-24 23:17 · repost of econ_x/1 (already read)\n" in out + "\n"
     assert parse(out)[0]["posts"] == 1
+
+
+@pytest.mark.parametrize("status", ["paused", "archived"])
+async def test_duplicate_of_unreadable_original_shown(db, status):
+    """N12: an unread original in a `paused` or `archived` channel never gets read, so its
+    duplicate is shown at once as `repost of <original>`; an `active` original still hides it."""
+    gone = await channel(db, "old_arch", status=status)
+    econ = await channel(db, "econ_x")
+    rates = await channel(db, "rates_y")
+    await post(db, rates, 5, "Оригинал.", dup_of=await post(db, gone, 1, "Оригинал."))
+    await post(db, rates, 6, "Свой.", dup_of=await post(db, econ, 1, "Свой."))
+
+    out = await fetch(db, channels=["rates_y"])
+    assert "[rates_y/5] 11-24 23:17 · repost of old_arch/1\n" in out + "\n"
+    fields, refs = parse(out)
+    assert (refs, fields["left"], fields["cursor"]) == (["rates_y/5"], 0, {rates: 6})

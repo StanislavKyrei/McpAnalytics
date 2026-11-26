@@ -12,7 +12,8 @@
     memory: 3 topics need compaction · econ_x dossier 36 800/40 000
 
 Unread = posts of reader 1 with `msg_id > read_until_id`, not deleted, not ads, not duplicates,
-of channels neither `paused` nor `archived`; an album (`grouped_id`) counts as one post. Empty
+of `active` and `error` channels (`READABLE`: not while `new`/`joining` load history, not
+`paused`/`archived`); an album (`grouped_id`) counts as one post. Empty
 tables give the same lines with zeros. The volume estimate per mode (`unread_channels`) is what
 the `fetch_new` pages of that mode would hold, in thousands of chars rounded up. The plan of
 parts of `mode` (`app/mcp/parts.py`) is shown only when the unread needs more than one part.
@@ -37,11 +38,17 @@ READER = 1
 BACKUP_REMIND_DAYS = 7
 
 NAME = "COALESCE(c.username, c.title, '#' || c.id)"
+# Channels whose posts can be unread (N8): `new`/`joining` load history with no read mark yet
+# (`READ_ALL` comes with `active`), `paused`/`archived` are left out of the digest (A11).
+READABLE = "c.status IN ('active', 'error')"
 POST_KEY = "COALESCE('g' || p.grouped_id, 'm' || p.msg_id)"  # an album counts once
 # A duplicate `p` is hidden while its original is unread (read_state only) and shown; after
-# that it is a post of its own (`fetch_new`: `repost of <original> (already read)`).
+# that it is a post of its own (`fetch_new`: `repost of <original> (already read)`). An original
+# of a channel that is not `READABLE` never gets read, so its duplicates are shown at once (N12);
+# the alias `c` inside `EXISTS` shadows the outer `c` on purpose.
 DUP_HIDDEN = f"""(p.dup_of IS NOT NULL AND EXISTS (
   SELECT 1 FROM posts o
+  JOIN channels c ON c.id = o.channel_id AND {READABLE}
   LEFT JOIN read_state ro ON ro.channel_id = o.channel_id AND ro.reader_id = {READER}
   WHERE o.id = p.dup_of AND o.deleted_at IS NULL AND NOT o.is_ad
     AND o.msg_id > COALESCE(ro.read_until_id, 0)))"""
@@ -85,7 +92,7 @@ FROM (
   GROUP BY channel_id
 ) u JOIN channels c ON c.id = u.channel_id
 LEFT JOIN cards k ON k.channel_id = c.id
-WHERE c.status NOT IN ('paused', 'archived') AND (u.posts > 0 OR u.ads > 0)
+WHERE {READABLE} AND (u.posts > 0 OR u.ads > 0)
 ORDER BY u.posts DESC, 2
 """
 
@@ -155,9 +162,10 @@ async def _head(conn: AsyncConnection, now: datetime, tz: ZoneInfo) -> str:
     else:
         n = len(last["errors"])
         result = "ok" if n == 0 else f"{n} error{'s' if n > 1 else ''}"
-        parts.append(
-            f"last pass {_clock(_at(last['at']), now, tz)} ({result}, {last['new_posts']} new)"
-        )
+        result = f"{result}, {last['new_posts']} new"
+        if last.get("fatal"):  # the session probe failed, nothing was collected (N9)
+            result = f"FAILED: {last['fatal']}; check the session: ops/login.sh"
+        parts.append(f"last pass {_clock(_at(last['at']), now, tz)} ({result})")
     flood = _at(await get_state(conn, "flood_until"))
     parts.append(
         f"flood: until {_clock(flood, now, tz)}" if flood and flood > now else "flood: none"

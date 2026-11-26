@@ -28,7 +28,7 @@ Each function takes a connection; the caller owns the transaction.
 - `advance_collected(conn, channel_id, msg_id)`: `last_collected_id = GREATEST(…)`.
 - `set_channel_error(conn, channel_id, error, status=None)`: writes `error` (`None` clears), `status` only if given. Text = fixed text or class name, never an invite hash.
 - `update_username(conn, channel_id, username)`: the replaced name is appended to `old_usernames` unless it is already there or only the case changed.
-- `write_last_pass(conn, at, new_posts, errors)`: `state.last_pass`, `at` converted to UTC.
+- `write_last_pass(conn, at, new_posts, errors, fatal=None)`: `state.last_pass`, `at` converted to UTC; `fatal` (class name of a failed session probe) adds the key `fatal`.
 
 ### Memory
 - `cards (channel_id NULL = _global, text ≤ 3500, head ≤ 800, version)` — one card per channel and one `_global` (`cards_channel_uq` on `COALESCE(channel_id, 0)`). `memory_rewrite` updates only with the read `version`; `app/cli/memory.py` `card-restore` writes `version + 1` without a check. Length `CHECK`s repeat `card_max`/`head_max` (A15).
@@ -84,7 +84,7 @@ Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code 
 | `dossier_warn` | 36000 | channel dossier size above which `remember` adds `dossier_near_limit` | r `remember` |
 | `forecast_min` | 5 | fewer closed (hit/miss) forecasts → «hit N of M» marked as too little data | r `app/mcp/memory_common.py` `forecast_scores` |
 | `timezone` | `Asia/Tbilisi` | display timezone | r `app/common/dates.py` `local_tz` |
-| `last_pass` | — | last pass `{at: ISO 8601 UTC, new_posts, errors: {channel: text}}` | w `store.py` `write_last_pass`; r `health.py`, `status` |
+| `last_pass` | — | last pass `{at: ISO 8601 UTC, new_posts, errors: {channel: text}}`; a failed pass (session probe) `{at, new_posts: 0, errors: {}, fatal: <ClassName>}` | w `store.py` `write_last_pass`; r `health.py`, `status` |
 | `last_recheck_at` | — | ISO 8601 UTC start of the last finished recheck; due again after `recheck_hours` | r/w `recheck.py` |
 | `pass_stale_min` | 60 | `last_pass` older than this (minutes) → unhealthy | r `health.py`, `status` |
 | `backup_pulled_at` | — | ISO 8601 UTC of the last backup pull to the PC | w `ops/pull-backup.sh` (`psql` over SSH); r `status` |

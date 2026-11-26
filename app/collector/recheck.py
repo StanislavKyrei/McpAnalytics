@@ -4,7 +4,8 @@ Due once per `state.recheck_hours` (by `state.last_recheck_at`). For each active
 not deleted posts of the last `recheck_days` are asked by id, `batch_size` per request
 (`channels.GetMessagesRequest`): a changed text is overwritten (no versions kept) with
 `edited_at` and a fresh `is_ad`; a missing post gets `deleted_at` (its text stays); `views`,
-`forwards`, `views_updated_at` are refreshed. Each batch is one transaction.
+`forwards`, `views_updated_at` are refreshed. Each batch is one transaction (in
+`check_channels` with a savepoint per channel).
 Before it, `check_channels` (A7): username, title and membership of `active`/`paused` channels.
 """
 
@@ -79,8 +80,9 @@ async def check_channels(tg: Tg, pool: AsyncConnectionPool, batch: int) -> dict[
 
     `Channel` -> username (old one kept), title, `member` = not `left`; `left` moves an
     `active` channel to `joining`. `ChannelForbidden` -> `member` false, status `error` CLOSED.
-    Channels missing from the answer are left as they are. Returns errors for `last_pass`:
-    CLOSED by channel, a failed batch's class name under "channels check".
+    Channels missing from the answer are left as they are. Each row has its own savepoint: a
+    DB error (username clash, N11) rolls back that row only. Returns errors for `last_pass`:
+    CLOSED or a DB error's class name by channel, a failed batch's under "channels check".
     """
     async with pool.connection() as conn:
         rows = await (await conn.execute(CHECKED)).fetchall()
@@ -96,20 +98,25 @@ async def check_channels(tg: Tg, pool: AsyncConnectionPool, batch: int) -> dict[
             log.warning("channels check failed (%s)", errors["channels check"])
             continue
         chats = {c.id: c for c in res.chats if isinstance(c, Channel | ChannelForbidden)}
-        async with pool.connection() as conn:  # one transaction per batch
+        async with pool.connection() as conn:  # one transaction per batch, a savepoint per row
             for channel_id, tg_id, _, name in chunk:
                 chat = chats.get(tg_id)
-                if isinstance(chat, Channel):
-                    left = bool(chat.left)
-                    params = {"title": chat.title, "left": left, "id": channel_id}
-                    await conn.execute(SEEN, params)
-                    await update_username(conn, channel_id, chat.username)
-                    if left:
-                        log.info("channel %s: account is not a member", name)
-                elif isinstance(chat, ChannelForbidden):
-                    await conn.execute(FORBIDDEN, (CLOSED, channel_id))
-                    errors[name] = CLOSED
-                    log.warning("channel %s: %s", name, CLOSED)
+                try:
+                    async with conn.transaction():
+                        if isinstance(chat, Channel):
+                            left = bool(chat.left)
+                            params = {"title": chat.title, "left": left, "id": channel_id}
+                            await conn.execute(SEEN, params)
+                            await update_username(conn, channel_id, chat.username)
+                            if left:
+                                log.info("channel %s: account is not a member", name)
+                        elif isinstance(chat, ChannelForbidden):
+                            await conn.execute(FORBIDDEN, (CLOSED, channel_id))
+                            errors[name] = CLOSED
+                            log.warning("channel %s: %s", name, CLOSED)
+                except Exception as e:  # a username clash (N11): this row stays as it was
+                    errors[name] = type(e).__name__
+                    log.warning("channel %s check failed (%s)", name, errors[name])
     return errors
 
 

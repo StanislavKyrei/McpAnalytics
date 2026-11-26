@@ -21,9 +21,10 @@ Each folder's `CLAUDE.md` holds its files, contracts, traps and known issues.
 
 ## Project state
 - P1 code (items 1–5) is written and tested; P1 stopped at 1.10 (server and first deploy, the author's step): `docs/tasks/STATUS.md`, plan `docs/tasks/P1-mvp.md`.
-- P3 (subscription queue, digest in parts; migration `004_subscription.sql`) is written on branch `task/P3-subscribe-parts`, plan `docs/tasks/P3-subscribe-parts.md`.
+- P3 (subscription queue, digest in parts; migration `004_subscription.sql`) is merged into `main` (`cad367a`).
+- P4 (fixes from the external audit of P3, N8–N18: session probe, readable channels, invite hashes in the log; no migrations) is on branch `task/P4-prod-fixes`, plan `docs/tasks/P4-prod-fixes.md`.
 - Nothing has run live: no deploy, no real Telegram, no claude.ai client, no `ops/*.sh` run; the registry marks what only a live check can confirm.
-- Known problems: `docs/audit/2026-11-26.md` (A1–A28, N1…), input of P3; folder `CLAUDE.md` «Known issues» cite its IDs.
+- Known problems: `docs/audit/2026-11-26.md` (A1–A28, N1…), input of P3 and P4; folder `CLAUDE.md` «Known issues» cite its IDs.
 - Docs and code disagree → the code is right; a new mismatch → the next `N<k>` row in the registry.
 
 ## Commands

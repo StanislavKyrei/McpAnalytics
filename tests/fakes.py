@@ -13,6 +13,7 @@ from telethon.tl.types import (
     Message,
     MessageEmpty,
     PeerChannel,
+    User,
 )
 
 
@@ -48,6 +49,7 @@ class FakeClient:
       asked ones found there in `.chats` (others are left out).
     - `floods`: FloodWait seconds raised by the next calls, one per call, in order.
     - `floods_by`: request class name -> FloodWait seconds raised by its next calls, in order.
+    - `GetUsersRequest` (the session probe of a pass) answers one stub `User` (the account).
     - `handlers`: request class name -> function(request) -> response, for other requests.
     - `calls`: every request received, in order (also the flooded ones).
     """
@@ -78,6 +80,8 @@ class FakeClient:
             return self._history(request)
         if name == "GetMessagesRequest":
             return self._by_id(request)
+        if name == "GetUsersRequest":
+            return [User(id=1, is_self=True)]
         if name == "GetChannelsRequest":
             have = [self.channels.get(c.channel_id) for c in request.id]
             return SimpleNamespace(chats=[c for c in have if c is not None], users=[])

@@ -25,8 +25,12 @@ async def one(conn, query: str, params: tuple = ()):
     return (await cur.fetchone())[0]
 
 
-async def channel(conn, username, groups=()) -> int:
-    cid = await one(conn, "INSERT INTO channels (username) VALUES (%s) RETURNING id", (username,))
+async def channel(conn, username, groups=(), status="active") -> int:
+    cid = await one(
+        conn,
+        "INSERT INTO channels (username, status) VALUES (%s, %s) RETURNING id",
+        (username, status),
+    )
     for grp in groups:
         await conn.execute("INSERT INTO channel_groups VALUES (%s, %s)", (cid, grp))
     return cid
@@ -130,6 +134,14 @@ async def test_cursor_mark_above_newest_post_is_lowered(db):
     assert await unread(db) == 1
 
 
+async def test_cursor_mark_of_channel_without_posts_marks_nothing(db):
+    """N13: `LEAST` skips a NULL newest post, so the mark must not pass through unchanged."""
+    cid = await channel(db, "empty_x")
+    out = await mark_read(db, cursor=encode_cursor({cid: 999999}))
+    assert out == "OK: 0 channels advanced, 0 posts marked read"
+    assert await marks(db) == {}
+
+
 async def test_before_date_and_group(db):
     econ = await channel(db, "econ_x", ["Экономика"])
     china = await channel(db, "china_w", ["Китай"])
@@ -148,6 +160,23 @@ async def test_before_date_and_group(db):
     out = await mark_read(db, before_date="2026-11-01")
     assert out == "OK: 0 channels advanced, 0 posts marked read"
     assert await marks(db) == {econ: 3, china: 3}
+
+
+async def test_before_date_skips_unreadable_channels(db):
+    """N6, N8: `before_date` neither moves nor counts the marks of channels that are not
+    `active`/`error`; a cursor is not filtered by status."""
+    econ = await channel(db, "econ_x")
+    broken = await channel(db, "broken_e", status="error")
+    paused = await channel(db, "rates_y", status="paused")
+    loading = await channel(db, "load_j", status="joining")
+    for cid in (econ, broken, paused, loading):
+        await post(db, cid, 1, date=datetime(2026, 11, 23, 10, 0, tzinfo=UTC))
+
+    out = await mark_read(db, before_date="2026-11-24")
+    assert out == "OK: 2 channels advanced, 2 posts marked read"
+    assert await marks(db) == {econ: 1, broken: 1}
+    await mark_read(db, cursor=encode_cursor({paused: 1}))
+    assert await marks(db) == {econ: 1, broken: 1, paused: 1}
 
 
 async def test_group_limits_a_cursor(db):

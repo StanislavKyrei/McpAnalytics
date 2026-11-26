@@ -7,7 +7,7 @@ import pytest
 
 from app.common.state import set_state
 from app.mcp.memory_common import norm_topic
-from app.mcp.tools.memory_read import memory_read, render
+from app.mcp.tools.memory_read import TAIL_MAX, memory_read, render
 
 pytestmark = pytest.mark.anyio
 
@@ -400,6 +400,26 @@ async def test_topic_blocks_named_in_left(db):
     out = await render(db, ["macro_z"], card="none", topics=["Инфляция", "Ставка"], digests=0)
     assert len(out) <= 450
     assert out.endswith("left 1: macro_z: Ставка. Call memory_read again for them")
+
+
+async def test_long_left_line_is_bounded(db):
+    """30 channels × 40 topics: the blocks and all their names exceed `page_chars` (N17)."""
+    chans = [f"channel_{i:02}" for i in range(30)]
+    for name in chans:
+        await channel(db, name)
+    titles = [f"Длинная тема номер {i:02} про бюджет и ставку" for i in range(40)]
+    names = [n for c in chans for n in [c, *(f"{c}: {t}" for t in titles)]]
+    out = await render(db, chans, card="none", topics=titles)
+    assert len(out) <= 40000
+    *body, last = out.split("\n")
+    m = re.fullmatch(
+        r"(left (\d+): (.+)), … and (\d+) more\. Call memory_read again for them", last
+    )
+    assert m and len(m[1]) <= TAIL_MAX
+    left, listed, more = int(m[2]), m[3].split(", "), int(m[4])
+    assert len(listed) + more == left
+    assert listed == names[len(names) - left :][: len(listed)]  # whole names, in order
+    assert body[-1].startswith("## ")
 
 
 @pytest.mark.parametrize(

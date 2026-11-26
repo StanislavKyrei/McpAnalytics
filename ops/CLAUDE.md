@@ -14,7 +14,7 @@ The header comment of each script is its usage doc. None was ever run live; ever
 | `pull-backup.sh` | PC, WSL, repo dir; `deploy@<server>` or `TG_READER_SSH` | newest `backups/*.dump` → `$TG_READER_BACKUP_DIR`; `state.backup_pulled_at` via `psql` over SSH | `bash -n`; reader `status` — `tests/test_status.py` |
 | `restore.sh` | server, `deploy`, terminal (type the DB name) | DB `tg_restore_check` (default) or `tgreader` (stops `collector`, `mcp`) | `bash -n` |
 | `rotate-secret.sh path\|token` | server, `deploy` | one line of `.env` (`MCP_PATH_SECRET` / `MCP_TOKEN`), recreates `caddy` only | `bash -n` |
-| `login.sh` | server, `deploy`, terminal | `docker compose run --rm collector python -m app.collector.login` → `/session/tg.session` in `tgsession` | `bash -n`; `login.py` — `tests/test_normalize.py` |
+| `login.sh` | server, `deploy`, terminal | `stop collector` → `docker compose run --rm collector python -m app.collector.login` → `/session/tg.session` in `tgsession` → `start collector` always (failure only warns); exits with the login's code | `bash -n`; `login.py` — `tests/test_normalize.py` |
 | `import-channels.sh <csv>` | server, `deploy` | `app.cli.import_channels` in `mcp`: `channels`, `channel_groups`, `NOTIFY` | `bash -n`; `tests/test_import_channels.py` |
 | `memory.sh` | server, `deploy` | `app.cli.memory` in `mcp`: cards, topics, summaries; `export` → host dir | `bash -n`; `tests/test_cli_memory.py` |
 | `guide.sh` | server, `deploy` | `app.cli.guide` in `mcp`: `state.guide` | `bash -n`; `tests/test_guide.py` |
@@ -43,7 +43,7 @@ The header comment of each script is its usage doc. None was ever run live; ever
 - `deploy.sh` runs inside `main`: `git pull` may rewrite the file while bash reads it.
 - `import-channels.sh`, `guide.sh set` `realpath` the host file before `cd`, then pipe it to `docker compose exec -T mcp` (the container cannot see host paths); `memory.sh export` writes `/tmp/memory-md` in the container, then `docker compose cp`.
 - Pre-deploy (5) and nightly (7) dumps are rotated separately; `pull-backup.sh` takes the newest of either.
-- `login.sh` uses `docker compose run`, which also starts `postgres` and `mcp`; restoring `tgreader` makes `mcp` apply newer migrations on start.
+- `login.sh` uses `docker compose run`, which also starts `postgres` and `mcp` (not the stopped `collector`: it is not a dependency); `start` needs an existing container, so before the first `deploy.sh` it only warns; restoring `tgreader` makes `mcp` apply newer migrations on start.
 - `pull-backup.sh` writes `state` with raw SQL, bypassing `set_state`: keep the value format `status` parses.
 
 ## Known issues
