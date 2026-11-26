@@ -1,17 +1,17 @@
 # Access and deployment
 
-Source: concept «Доступ, безопасность, развёртывание». On a mismatch the code (`Caddyfile`, `docker-compose.yml`, `ops/`) is right; fix this topic in the same subtask.
+Source: concept «Доступ, безопасность, развёртывание». On a mismatch the code (`Caddyfile`, `docker-compose.yml`, `ops/`) is right; fix this topic in the same subtask. `A<n>`/`N<n>` = row of the problem registry `docs/audit/2026-11-26.md`. Script table: `ops/CLAUDE.md`; no `ops/*.sh` has run live, all are checked by `bash -n` only (A22).
 
 ## Access to MCP (`Caddyfile`)
 - One site `{$MCP_DOMAIN}`; Caddy gets and renews the TLS certificate itself (state in the `caddydata` volume) and redirects HTTP to HTTPS.
-- A request is proxied to `mcp:8000` only if it comes from `{$ALLOWED_IPS}` (Caddy's `remote_ip`, the direct peer; no trusted proxies) and carries a secret:
+- A request is proxied to `mcp:8000` only if it comes from `{$ALLOWED_IPS}` (Caddy's `remote_ip`, the direct peer; no trusted proxies) and carries a secret (the IPs are shared by all claude.ai users, so the secret is the real guard, A18):
   - path secret: `/<MCP_PATH_SECRET>/mcp` → `uri strip_prefix` → `mcp:8000/mcp`;
   - header secret: `/mcp` with `Authorization: Bearer <MCP_TOKEN>` (exact match) → `mcp:8000/mcp`.
 - Everything else, including a wrong IP, a wrong secret, `/healthz` and `/`, gets the same empty `404`.
 - Each IP check sits inside the named matcher of its route (not a separate `handle`): the Caddyfile sorts `handle` blocks by path length, so a standalone deny block would run after the path-secret block.
-- Both ways stay until acceptance (plan item 1.12) keeps one.
+- Both ways stay; P1 1.12 keeps one after the claude.ai acceptance 1.11, not done yet (A1).
 - Caddy's path matcher ignores case: a mixed-case path secret loses entropy; `openssl rand -hex 24` (lowercase hex) does not.
-- An empty `MCP_PATH_SECRET` would open `//mcp`; `ops/deploy.sh` refuses to run (before dump, pull or build) if `POSTGRES_PASSWORD`, `MCP_PATH_SECRET` or `MCP_TOKEN` in `.env` is shorter than 32 characters (an empty `POSTGRES_PASSWORD` would make compose silently use `local-only`).
+- An empty `MCP_PATH_SECRET` would open `//mcp`; `ops/deploy.sh` refuses to run (before dump, pull or build) if `POSTGRES_PASSWORD`, `MCP_PATH_SECRET` or `MCP_TOKEN` in `.env` is shorter than 32 characters (an empty `POSTGRES_PASSWORD` would make compose silently use `local-only`). Nothing else checks: `restore.sh`, `rotate-secret.sh` and a manual `docker compose up` start with whatever `.env` holds (A20).
 
 ## Logs
 - Site access log and the global `default` log both use `format filter` deleting `request>uri` and `request>headers>Authorization`. The global one is needed: error entries (`http.log.error.*`, e.g. a 502 when `mcp` is down) carry the request too and go to the default log, not the site log.
@@ -56,9 +56,10 @@ Source: concept «Доступ, безопасность, развёртыван
 | `caddy` | `caddy:2.11.9` | `prod` | `./Caddyfile` (ro), `caddydata:/data` | 80, 443 (TCP) | 128m |
 | `dev` | project image, target `dev` | `dev` | `.:/app` | none | — |
 
-- Logs of all services: driver `local`, `max-size 10m`, `max-file 5`.
+- Logs of all services: driver `local`, `max-size 10m`, `max-file 5` (size only, no age limit; N1).
+- `mcp` healthcheck: `GET /healthz` (`SELECT 1` through the pool) every 30 s, inside the server only; nothing checks MCP from outside (A23).
 - `caddy` depends on `mcp` (started, not healthy): until `mcp` answers, Caddy returns 502.
-- `collector` depends on `postgres` and `mcp` healthy (`mcp` applies migrations). Healthcheck `python -m app.collector.health` every 5 min: exit 0 if `state.last_pass` is younger than `state.pass_stale_min` (60) minutes, or if there is no `last_pass` yet (fresh install waiting for `ops/login.sh`: an unhealthy collector would fail `up --wait` in `ops/deploy.sh`); else 1. A pass skipped by `flood_until` writes no `last_pass`, so a long flood pause turns it unhealthy. Prints one line; a DB error prints the class name only.
+- `collector` depends on `postgres` and `mcp` healthy (`mcp` applies migrations). Healthcheck `python -m app.collector.health` every 5 min: exit 0 if `state.last_pass` is younger than `state.pass_stale_min` (60) minutes, or if there is no `last_pass` yet (fresh install waiting for `ops/login.sh`: an unhealthy collector would fail `up --wait` in `ops/deploy.sh`); else 1. A pass skipped by `flood_until` writes no `last_pass`, so a long flood pause turns it unhealthy; a pass where every channel failed still writes it (A8). Prints one line; a DB error prints the class name only.
 - `ops/login.sh` = `docker compose run --rm collector python -m app.collector.login`: same image, env and volume as the service; `run` also starts `postgres` and `mcp`.
 - The prod image creates `/session` owned by uid 1000, mode 700; a new `tgsession` volume copies that, so the collector can write `/session/tg.session`.
 - `docker compose down` never with `-v`.
@@ -80,4 +81,4 @@ Source: concept «Доступ, безопасность, развёртыван
 | `TG_API_ID`, `TG_API_HASH`, `HEALTHCHECK_URL` | collector | default empty: the collector waits (one log line) until `TG_API_ID`/`TG_API_HASH` and the session exist; `HEALTHCHECK_URL` empty → no ping |
 
 ## Checking the Caddyfile
-`MSYS_NO_PATHCONV=1 docker run --rm -e MCP_DOMAIN=localhost -e MCP_PATH_SECRET=<32 chars> -e MCP_TOKEN=<32 chars> -e ALLOWED_IPS="160.79.104.0/21 153.61.208.0/20" -v "$PWD/Caddyfile":/etc/caddy/Caddyfile caddy:2.11.9 caddy validate --config /etc/caddy/Caddyfile` → `Valid configuration`. Also keep `caddy fmt` clean (validate warns otherwise).
+`MSYS_NO_PATHCONV=1 docker run --rm -e MCP_DOMAIN=localhost -e MCP_PATH_SECRET=<32 chars> -e MCP_TOKEN=<32 chars> -e ALLOWED_IPS="160.79.104.0/21 153.61.208.0/20" -v "$PWD/Caddyfile":/etc/caddy/Caddyfile caddy:2.11.9 caddy validate --config /etc/caddy/Caddyfile` → `Valid configuration`. Also keep `caddy fmt` clean (validate warns otherwise). This checks syntax only, not the IP and secret matchers (A24).

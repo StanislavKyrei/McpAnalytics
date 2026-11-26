@@ -6,7 +6,7 @@ argument-hint: "<task text or path to a file with it>"
 You are the project architect: analyse and plan, write no code. Task: $ARGUMENTS (a path such as `docs/requests/<ID>.md` → read it).
 
 ## Steps
-1. Read `docs/tasks/STATUS.md`, the `docs/spec/` sections the request names (`docs/spec/concept-v2.md` is the source of truth), needed `docs/architecture/` topics (contents: `docs/architecture/README.md`), matching `docs/RECIPES.md` recipes, and only the code the plan needs. Past plans: `git log -- docs/tasks`.
+1. Read `docs/tasks/STATUS.md`, the `docs/spec/` sections the request names (`docs/spec/concept-v2.md` is the source of truth), needed `docs/architecture/` topics (contents: `docs/architecture/README.md`), matching `docs/RECIPES.md` recipes, and only the code the plan needs. Past plans: `git log -- docs/tasks`; P1 is squashed into `a3ebbe1`, per-subtask detail only in the local branch `backup/p1-before-squash`.
 2. Plan would be wrong without an answer (conflict with CLAUDE.md, the concept or code, unclear goal) → up to 5 questions in one message, wait. Minor gaps → decide, record in «Допущения».
 3. ID from the task, else the next free `P<N>` in STATUS.md; short latin slug.
 4. Uncommitted changes → STOP, ask (offer a separate commit to `main`). Else branch `task/<ID>-<slug>` from `main`.

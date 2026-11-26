@@ -1,45 +1,52 @@
 # Typical changes: what not to forget
 
-Checklists for changes that cross several modules. Each point is a place that is easy to miss; details are in the named folder's `CLAUDE.md`, the `docs/architecture/` topic or `docs/spec/concept-v2.md`. `/task` spreads these places over subtasks, the implementer checks them before the report. A change that fits no recipe needs none. Paths are the target layout; adjust a recipe in the same subtask when the code settles differently.
+Checklists for changes that cross several modules. Each point is a place that is easy to miss; details are in the named folder's `CLAUDE.md`, the `docs/architecture/` topic or `docs/spec/concept-v2.md`. `/task` spreads these places over subtasks, the implementer checks them before the report. A change that fits no recipe needs none. A recipe that no longer matches the code is fixed in the same subtask.
 
 ## 1. Table or column
-- New file `db/migrations/NNN_<what>.sql` (next number, forward-only, one transaction); never edit an applied migration.
-- Queries in `app/common/` that read or write the table; MCP formatters if the column is shown.
-- Tests: defaults, each `CHECK` and unique index, migration on a clean DB.
-- `docs/architecture/` topic for the table; the concept section «База данных» if the meaning changed.
-- The column holds a secret (invite, token) → never returned by MCP, never logged; add a test that the tool output lacks it.
+- New file `db/migrations/NNN_<what>.sql` (next number, forward-only, one transaction, no `BEGIN`/`COMMIT`); never edit an applied migration (`db/migrations/CLAUDE.md`).
+- SQL lives as constants in the module that runs it (e.g. `app/collector/store.py` `UPSERT_POST`, `app/mcp/tools/posts.py` `GET`, `app/cli/memory.py`): `git grep -n '<table>' app/` finds every reader and writer; shown columns → the tool's `render` and `app/mcp/formatters.py`.
+- Tests in `tests/test_schema.py` (sample `test_cards_checks_unique_and_history`): defaults, each `CHECK` and unique index. Every test DB is migrated from a clean template, so the full suite checks the migration on a clean DB.
+- `docs/architecture/database.md` «Tables» and `db/migrations/CLAUDE.md` «Files»; the concept section «База данных» if the meaning changed.
+- The column holds a secret (invite, token) → never returned by MCP, never logged (`app/mcp/calllog.py` `strip_texts`); add a test that the tool output lacks it.
 
 ## 2. `state` key
-- Read with a default in the reader's code; write only where the concept says (collector, MCP or `ops/`).
-- The value is needed at once → insert in a migration with `ON CONFLICT (key) DO NOTHING`.
-- A row in the `state` keys list (concept «База данных» and its `docs/architecture/` topic): meaning, default, who reads and writes.
+- Default in `app/common/state.py` `DEFAULTS`; read with `get_state`, write with `set_state`; migrations insert no `state` rows. Write only where the concept says (collector, MCP or `ops/`).
+- `DEFAULTS` must equal the concept list «Ключи `state`» (`tests/test_schema.py` `test_defaults_cover_concept_keys`): add the key there too.
+- Meaning, default, who reads and writes: `docs/architecture/database.md` «`state` keys» and the reader/writer list in `app/common/CLAUDE.md` «Contracts».
 - No secrets in `state`.
 
 ## 3. MCP tool or tool argument
-- Function in `app/mcp/tools/`, English description of 1–3 sentences, `readOnlyHint` if it does not write.
-- Output through `app/mcp/formatters.py`, within `state.page_chars`; errors as `ERROR <code>: …` with a code from the concept list (new code → add it there).
-- Logged to `tool_calls` (no texts in `args`).
-- Snapshot test of the output; tests for each error code it can return.
-- `app/mcp/guide.md`: the sections that tell Claude when to call it; the concept table «Инструменты».
-- Tool count changes → update root `CLAUDE.md` Map and the concept.
+- `async def <name>(conn, …) -> str` in `app/mcp/tools/<name>.py`, decorated `@tool_errors` (`app/mcp/errors.py`) if it can raise `ToolError`; the docstring is the English description (1–3 sentences, under 200 chars). `logged` passes `conn` and hides it from the argument schema.
+- Register in `app/mcp/server.py`: `mcp.add_tool(logged("<name>")(<module>.<fn>), annotations=READ_ONLY | WRITES | CHANNEL_ADMIN, structured_output=False)`.
+- Output within `state.page_chars` through `app/mcp/formatters.py` (`Page`, `cut`); errors by `ToolError(code, what, todo)` with a code from `app/common/errors.py` `CODES` (new code → `CODES` and the concept list «Общие правила»).
+- Logged to `tool_calls` by `logged`; a new free-text argument → `app/mcp/calllog.py` `TEXT_KEYS`.
+- Tests: the tool's file (snapshot via the `snapshot` fixture, each error code; sample `tests/test_status.py` `test_full_snapshot`); the tool set, annotations and argument names in `tests/test_mcp_transport.py` `test_tools_and_annotations` and `EVERY_TOOL`; the `tools/list` set in `tests/test_mcp_http.py` `test_initialize_list_call`; a new test file → a row in `tests/CLAUDE.md`.
+- `app/mcp/guide.md`: the sections that tell Claude when to call it; the concept table «Инструменты»; `docs/architecture/mcp-tools.md`.
+- Tool count changes → the count in `test_tools_and_annotations`, root `CLAUDE.md` Map, `app/mcp/CLAUDE.md` title and the concept.
 
 ## 4. Response format change
-- `app/mcp/formatters.py` and its snapshot tests in the same subtask.
-- Examples in the concept section «MCP-сервер» and in `app/mcp/guide.md` if they show the format.
-- `ref` and `cursor` formats are contracts: changing them breaks memory refs and open chats — avoid; if unavoidable, accept the old form too.
+- The tool's `render` (or shared pieces in `app/mcp/formatters.py`) and its snapshot in `tests/snapshots/` in the same subtask; `UPDATE_SNAPSHOTS=1` only together with the concept section.
+- Examples in the concept section «MCP-сервер», `docs/architecture/mcp-tools.md` and `app/mcp/guide.md` if they show the format.
+- `ref` (`app/common/refs.py`) and `cursor` (`app/common/cursor.py`) formats are contracts: changing them breaks memory refs and open chats — avoid; if unavoidable, accept the old form too.
 
 ## 5. Channel status
-- `CHECK` on `channels.status` via a new migration.
-- Collector transitions (`app/collector/`), `channels` tool actions, `status` output.
-- Transition list in the concept «Коллектор» and its `docs/architecture/` topic.
-- Every `WHERE status = …` / `status IN (…)`: the new status lands in the right selections.
+- `CHECK` on `channels.status` (from `db/migrations/001_init.sql`) via a new migration; `tests/test_schema.py` `test_channel_checks_and_username_unique`.
+- Collector transitions: `app/collector/joins.py` (`PENDING`, `IDENTIFIED`, `ACTIVATE`, `ARCHIVED`), `app/collector/poll.py` (`ACTIVE`, `_fail`), `app/collector/store.py` `set_channel_error`; `app/mcp/tools/channels.py` `MOVES`, `STATUSES`; `app/mcp/tools/status.py` output.
+- Transition list in `app/collector/CLAUDE.md` «Contracts», `docs/architecture/collector.md` and the concept «Коллектор».
+- Every `status = '…'` / `status IN (…)` / `status <> '…'` in `app/`: the new status lands in the right selections.
 
 ## 6. Telegram call
-- Only inside `app/collector/`, only through the request wrapper (pauses, FloodWait).
-- Read calls only; the 4 allowed write calls are fixed in root `CLAUDE.md` Hard rule 3 — adding a write call is not allowed.
-- Fake in `tests/` extended for the new call; no network in tests.
+- Only inside `app/collector/`, only through `app/collector/tg.py` `Tg.call` (pauses, FloodWait); a read call → its class name in `READS`. `except FloodStop: raise` before any broad `except`.
+- Read calls only; the 4 allowed write calls are fixed in root `CLAUDE.md` Hard rule 3 and `tests/test_tg.py` `test_whitelist` — adding a write call is not allowed.
+- Fake: a handler `client.handlers["<Name>Request"]` in the test or an extension of `tests/fakes.py` `FakeClient`; no network in tests. `docs/architecture/collector.md` «Request wrapper».
 
 ## 7. Memory entry type or limit
-- `remember` / `memory_rewrite` validation, DB `CHECK`, `state` limit key (recipe 2).
-- The «only author's words with a ref» rule: enforced in code and `CHECK`, tested with a wrong-channel ref.
-- `app/mcp/guide.md` section `memory` and the concept «Память».
+- Validation in `app/mcp/tools/remember.py` (`_item`, `_limits`) or `app/mcp/tools/memory_rewrite.py` `_card`; a `state` limit key (recipe 2) or a code constant such as `STATEMENT_MAX`; a DB `CHECK` that repeats a limit must stay above or equal to it (A15).
+- The «only author's words with a ref» rule: the DB `CHECK` on `dossier` only requires `post_id` on channel rows; that the ref is a post of that channel is checked only in code, `remember._post` (`ref_wrong_channel`, A17). Tests: `tests/test_remember.py` `test_item_errors` (wrong-channel ref), `tests/test_schema.py` `test_dossier_checks`.
+- `app/mcp/guide.md` section `memory`, `docs/architecture/memory.md` and the concept «Память».
+
+## 8. Index or heavy query
+- A new index is a migration (recipe 1): a plain `CREATE INDEX` (`CONCURRENTLY` cannot run in the runner's transaction) that blocks writes to the table while it builds; name it in `docs/architecture/database.md` and `db/migrations/CLAUDE.md`.
+- Check the plan of the SQL constant it serves with `EXPLAIN (ANALYZE)` on test data in the `dev` container (a `db_commit` clone filled like the module's tests); tiny tables favour `Seq Scan`, so `SET enable_seqscan = off` shows whether the index can be used at all. Name the plan seen in the report; plans are not asserted in tests.
+- Test the result, not the speed: the module's tests (snapshot and cases the change touches) must return the same rows. Real volume is checked only live (A24).
+- Current heavy places: `app/mcp/tools/search.py` `SEARCH` (A4), `app/collector/dedup.py` `MATCHES` (A5), scans on `posts.dup_of` (A6).
