@@ -9,18 +9,34 @@ from typing import Any
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from app.common.targets import parse
+
 # Argument keys holding memory or digest texts: never stored in `tool_calls.args`.
 TEXT_KEYS = frozenset({"text", "digest", "head", "statement", "note"})
+# `channels(target=...)` may be an invite link (a secret): stored only if it is a username.
+HIDDEN = "hidden"
 
 Tool = Callable[..., Awaitable[str]]
 
 
+def _username_only(value: Any) -> Any:
+    if value is None:
+        return None
+    try:
+        return value if parse(str(value)).username else HIDDEN
+    except ValueError:
+        return HIDDEN
+
+
 def strip_texts(args: dict[str, Any]) -> dict[str, Any]:
-    """`args` without `TEXT_KEYS`, also inside the dicts of `items`."""
+    """`args` without `TEXT_KEYS` (also inside the dicts of `items`); a `target` that is not a
+    username becomes `hidden`."""
     out = {}
     for key, value in args.items():
         if key in TEXT_KEYS:
             continue
+        if key == "target":
+            value = _username_only(value)
         if key == "items" and isinstance(value, list):
             value = [strip_texts(i) if isinstance(i, dict) else i for i in value]
         out[key] = value

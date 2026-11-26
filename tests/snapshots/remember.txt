@@ -1,0 +1,7 @@
+1. OK: entry saved · econ_x · Ставка ЦБ · 13 chars
+2. OK: shift saved · econ_x · Инфляция · new topic · 38 chars
+3. ERROR ref_wrong_channel: rates_y/7 is a post of rates_y, not of econ_x. Write to a channel's memory only its author's words, with a ref to its own post.
+4. OK: entry already saved · econ_x · Ставка ЦБ · 13 chars
+5. OK: note saved · _global · Интересы · new topic · 17 chars
+6. OK: entry saved · _global · Ставки мира · new topic · 13 chars
+7. OK: entry saved · econ_x · Ставка ЦБ · 28 chars

@@ -1,0 +1,5 @@
+channels 4: new 1, active 1, error 1, archived 1
+#1 econ_x · Экономист Х · active · Россия, Экономика · side ru_state · unread 1 · last post 2026-11-24
+#2 · new · Китай · side cn · unread 0
+#3 · Закрытый · error · unread 0 · error канал закрыт для аккаунта
+#4 old_y · archived · unread 0

@@ -1,0 +1,18 @@
+page 1 · 5 posts · 709 chars · left 0 · cursor=eyIxIjoyNSwiMiI6MzQsIjMiOjExLCJwIjoxfQ
+== econ_x · Китай, Экономика · side ru_independent · card v7
+   Экономист, прорыночный.
+   Линия: инфляция недооценена, снижать ставку рано.
+   Open forecasts: 2 (12-01) · hit 0 of 1 · few data
+[econ_x/21] 11-23 09:12 · views 5.4k x1.5 · photo
+Ставку не снизят. ЦБ видит инфляцию выше прогноза.
+  also: rates_y/31
+[econ_x/22] 11-25 06:12 · views 2.9k ~x0.8 · album 3 photo/video
+Подпись.
+== rates_y · Экономика
+[rates_y/32] 11-24 23:44 · views 700 · repost of c/1234567/7 (already read)
+[rates_y/33] 11-24 23:45 · repost of c/1234567/8 (already read)
+Наш комментарий: юань слабеет.
+== Китай вблизи
+   Open forecasts: 0 · hit 1 of 1 · few data
+[c/1234567/11] 11-24 23:23 · views 40
+Новый пост без имени канала.

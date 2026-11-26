@@ -8,7 +8,9 @@ set -euo pipefail
 
 APP_DIR=$(cd "$(dirname "$0")/.." && pwd)
 ENV_FILE=.env
-SECRETS="MCP_PATH_SECRET MCP_TOKEN" # an empty MCP_PATH_SECRET would open //mcp
+# An empty POSTGRES_PASSWORD makes compose silently use `local-only`;
+# an empty MCP_PATH_SECRET would open //mcp.
+SECRETS="POSTGRES_PASSWORD MCP_PATH_SECRET MCP_TOKEN"
 SECRET_MIN=32
 BACKUP_DIR=backups
 BACKUP_KEEP=5 # pre-deploy dumps kept; nightly dumps (item 2) are separate

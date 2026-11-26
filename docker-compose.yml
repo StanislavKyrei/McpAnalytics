@@ -53,6 +53,39 @@ services:
     mem_limit: 256m
     logging: *logging
 
+  collector:
+    profiles: [prod]
+    build:
+      context: .
+      target: prod
+    restart: unless-stopped
+    init: true
+    # Poll loop; waits for TG_API_ID/TG_API_HASH and the session file (ops/login.sh runs
+    # `docker compose run --rm collector python -m app.collector.login` on this definition).
+    command: ["python", "-m", "app.collector"]
+    environment:
+      DATABASE_URL: postgresql://tgreader:${POSTGRES_PASSWORD:-local-only}@postgres:5432/tgreader
+      TG_API_ID: ${TG_API_ID:-}
+      TG_API_HASH: ${TG_API_HASH:-}
+      HEALTHCHECK_URL: ${HEALTHCHECK_URL:-}
+    # The Telegram session lives only in this volume (mounted nowhere else).
+    volumes:
+      - tgsession:/session
+    healthcheck:
+      # Age of state.last_pass < state.pass_stale_min; no pass yet counts as healthy.
+      test: ["CMD", "python", "-m", "app.collector.health"]
+      interval: 5m
+      timeout: 10s
+      retries: 2
+      start_period: 1m
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mcp:
+        condition: service_healthy
+    mem_limit: 256m
+    logging: *logging
+
   caddy:
     profiles: [prod]
     image: caddy:2.11.9
@@ -61,7 +94,7 @@ services:
     # Secrets are empty without .env; ops/deploy.sh (1.9) refuses secrets under 32 chars.
     environment:
       MCP_DOMAIN: ${MCP_DOMAIN:-localhost}
-      ALLOWED_IPS: ${ALLOWED_IPS:-160.79.104.0/21}
+      ALLOWED_IPS: ${ALLOWED_IPS:-160.79.104.0/21 153.61.208.0/20}
       MCP_PATH_SECRET: ${MCP_PATH_SECRET:-}
       MCP_TOKEN: ${MCP_TOKEN:-}
     ports:
@@ -96,3 +129,4 @@ services:
 volumes:
   pgdata:
   caddydata:
+  tgsession:

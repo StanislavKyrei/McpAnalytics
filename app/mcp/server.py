@@ -19,7 +19,19 @@ from starlette.responses import PlainTextResponse, Response
 
 from app.common.db import make_pool
 from app.mcp.calllog import logged
-from app.mcp.tools import diag
+from app.mcp.tools import (
+    channels,
+    diag,
+    fetch_new,
+    guide,
+    mark_read,
+    memory_read,
+    memory_rewrite,
+    posts,
+    remember,
+    search,
+    status,
+)
 
 INSTRUCTIONS = """\
 tg-reader: Telegram channel archive and per-channel memory for the user.
@@ -57,8 +69,40 @@ mcp = MCPServer(name="tg-reader", instructions=INSTRUCTIONS, lifespan=lifespan)
 
 # Tools return plain text: structured output off, or the SDK would send every answer twice.
 READ_ONLY = ToolAnnotations(read_only_hint=True)
-mcp.add_tool(logged("ping")(diag.ping), annotations=READ_ONLY, structured_output=False)
+# `echo` (item-1 diagnostics) stays until the size check of acceptance 1.11; removed in 1.12.
 mcp.add_tool(logged("echo")(diag.echo), annotations=READ_ONLY, structured_output=False)
+mcp.add_tool(logged("guide")(guide.guide), annotations=READ_ONLY, structured_output=False)
+mcp.add_tool(logged("status")(status.status), annotations=READ_ONLY, structured_output=False)
+mcp.add_tool(
+    logged("fetch_new")(fetch_new.fetch_new), annotations=READ_ONLY, structured_output=False
+)
+mcp.add_tool(logged("get_posts")(posts.get_posts), annotations=READ_ONLY, structured_output=False)
+mcp.add_tool(
+    logged("channel_posts")(posts.channel_posts), annotations=READ_ONLY, structured_output=False
+)
+mcp.add_tool(logged("search")(search.search), annotations=READ_ONLY, structured_output=False)
+mcp.add_tool(
+    logged("memory_read")(memory_read.memory_read), annotations=READ_ONLY, structured_output=False
+)
+# Writes only forward moving marks and digests: nothing is lost, a repeat changes nothing.
+WRITES = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=True)
+mcp.add_tool(logged("mark_read")(mark_read.mark_read), annotations=WRITES, structured_output=False)
+# Inserts memory rows and closes open forecasts once (final); a repeated item writes nothing.
+mcp.add_tool(logged("remember")(remember.remember), annotations=WRITES, structured_output=False)
+# Replaces a card only from the version read; the replaced one stays in `card_history`, so
+# nothing is lost; a repeat meets `version_conflict` and writes nothing. A topic summary is a
+# new row, older rows stay; the same summary again writes nothing.
+mcp.add_tool(
+    logged("memory_rewrite")(memory_rewrite.memory_rewrite),
+    annotations=WRITES,
+    structured_output=False,
+)
+# Changes channel status, groups and side: `set_groups`/`set_side` replace, `archive` makes the
+# collector leave, so not additive-only; a repeat changes nothing. Never deletes a channel.
+CHANNEL_ADMIN = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True)
+mcp.add_tool(
+    logged("channels")(channels.channels), annotations=CHANNEL_ADMIN, structured_output=False
+)
 
 
 @mcp.custom_route("/healthz", methods=["GET"])

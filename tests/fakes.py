@@ -1,0 +1,101 @@
+"""Fake Telegram for collector tests: no network, no real time."""
+
+from collections.abc import Callable
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+from telethon.errors import FloodWaitError
+from telethon.tl.types import Channel, ChatPhotoEmpty, Message, MessageEmpty, PeerChannel
+
+
+def message(channel_id: int, msg_id: int, text: str = "", **kw: Any) -> Message:
+    """A Telethon channel post built offline; extra fields (views, media, ...) via `kw`."""
+    kw.setdefault("date", datetime(2026, 11, 24, 10, 0, tzinfo=UTC))
+    return Message(id=msg_id, peer_id=PeerChannel(channel_id), message=text, post=True, **kw)
+
+
+def tg_channel(
+    tg_id: int, username: str | None = None, *, left: bool = False, **kw: Any
+) -> Channel:
+    """A Telethon `Channel` as in `.chats` of lookups and invites; `left` = not a member."""
+    kw.setdefault("title", f"Channel {tg_id}")
+    kw.setdefault("access_hash", tg_id * 10)
+    return Channel(
+        id=tg_id,
+        photo=ChatPhotoEmpty(),
+        date=None,
+        username=username,
+        left=left,
+        broadcast=True,
+        **kw,
+    )
+
+
+class FakeClient:
+    """Stands in for `TelegramClient` in `Tg`: `await client(request)`.
+
+    - `messages`: channel id -> fixture messages; `GetHistoryRequest` and (channels)
+      `GetMessagesRequest` answer from them.
+    - `floods`: FloodWait seconds raised by the next calls, one per call, in order.
+    - `handlers`: request class name -> function(request) -> response, for other requests.
+    - `calls`: every request received, in order (also the flooded ones).
+    """
+
+    def __init__(self, messages: dict[int, list[Message]] | None = None) -> None:
+        self.messages = messages or {}
+        self.floods: list[int] = []
+        self.handlers: dict[str, Callable[[Any], Any]] = {}
+        self.calls: list[Any] = []
+        self.flood_sleep_threshold = 60
+
+    @property
+    def names(self) -> list[str]:
+        return [type(r).__name__ for r in self.calls]
+
+    async def __call__(self, request: Any) -> Any:
+        self.calls.append(request)
+        if self.floods:
+            raise FloodWaitError(request, capture=self.floods.pop(0))
+        name = type(request).__name__
+        if name in self.handlers:
+            return self.handlers[name](request)
+        if name == "GetHistoryRequest":
+            return self._history(request)
+        if name == "GetMessagesRequest":
+            return self._by_id(request)
+        raise NotImplementedError(f"FakeClient has no answer for {name}. Set handlers[{name!r}].")
+
+    def _history(self, r: Any) -> SimpleNamespace:
+        """Telegram order: newest first, below `offset_id`, shifted by `add_offset`."""
+        key = getattr(r.peer, "channel_id", r.peer)
+        msgs = sorted(self.messages.get(key, []), key=lambda m: m.id, reverse=True)
+        start = 0
+        if r.offset_id:
+            start = next((i for i, m in enumerate(msgs) if m.id < r.offset_id), len(msgs))
+        start = max(start + r.add_offset, 0)
+        page = msgs[start : start + r.limit]
+        page = [m for m in page if m.id > r.min_id and (not r.max_id or m.id < r.max_id)]
+        return SimpleNamespace(messages=page, chats=[], users=[])
+
+    def _by_id(self, r: Any) -> SimpleNamespace:
+        """`channels.GetMessagesRequest`: the asked ids in order, missing ones as `MessageEmpty`."""
+        key = r.channel.channel_id
+        have = {m.id: m for m in self.messages.get(key, [])}
+        msgs = [have.get(i.id) or MessageEmpty(id=i.id, peer_id=PeerChannel(key)) for i in r.id]
+        return SimpleNamespace(messages=msgs, chats=[], users=[])
+
+
+class FakeClock:
+    """`clock` and `sleep` for `Tg`: sleeping only moves the clock and is recorded."""
+
+    def __init__(self) -> None:
+        self.t = 0.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.t
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.t += seconds

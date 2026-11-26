@@ -11,7 +11,7 @@ Source: concept «Доступ, безопасность, развёртыван
 - Each IP check sits inside the named matcher of its route (not a separate `handle`): the Caddyfile sorts `handle` blocks by path length, so a standalone deny block would run after the path-secret block.
 - Both ways stay until acceptance (plan item 1.12) keeps one.
 - Caddy's path matcher ignores case: a mixed-case path secret loses entropy; `openssl rand -hex 24` (lowercase hex) does not.
-- An empty `MCP_PATH_SECRET` would open `//mcp`; `ops/deploy.sh` refuses to run (before dump, pull or build) if `MCP_PATH_SECRET` or `MCP_TOKEN` in `.env` is shorter than 32 characters.
+- An empty `MCP_PATH_SECRET` would open `//mcp`; `ops/deploy.sh` refuses to run (before dump, pull or build) if `POSTGRES_PASSWORD`, `MCP_PATH_SECRET` or `MCP_TOKEN` in `.env` is shorter than 32 characters (an empty `POSTGRES_PASSWORD` would make compose silently use `local-only`).
 
 ## Logs
 - Site access log and the global `default` log both use `format filter` deleting `request>uri` and `request>headers>Authorization`. The global one is needed: error entries (`http.log.error.*`, e.g. a 502 when `mcp` is down) carry the request too and go to the default log, not the site log.
@@ -28,45 +28,56 @@ Source: concept «Доступ, безопасность, развёртыван
 
 ## Deploy (`ops/deploy.sh`)
 - Run as `deploy` in `/srv/tg-reader` (`ops/deploy.sh`; the git mode is 755, fallback `bash ops/deploy.sh`). Steps, each stops the script on failure:
-  1. secrets: `MCP_PATH_SECRET`, `MCP_TOKEN` read from `.env` (last line wins, quotes and CR stripped), length ≥ 32; values are never printed. Shell variables of the same names are unset first: compose prefers them over `.env`.
+  1. secrets: `POSTGRES_PASSWORD`, `MCP_PATH_SECRET`, `MCP_TOKEN` read from `.env` (last line wins, quotes and CR stripped), length ≥ 32; values are never printed. Shell variables of the same names are unset first: compose prefers them over `.env`.
   2. dump: if `postgres` is running, `pg_dump -Fc` (inside the container, local socket) → `backups/predeploy-<UTC>.dump` (dir 700, file 600, written as `.part` then renamed); the last 5 pre-deploy dumps are kept. First deploy: no dump.
   3. `git pull --ff-only`.
   4. `docker compose up -d --build`, then `docker compose up -d --wait --wait-timeout 180` (healthy where a healthcheck exists, running otherwise); on timeout prints `docker compose ps` and exits 1.
 - No `down`, no `-v` anywhere. The body runs inside `main()`, so a `git pull` that changes the script does not affect the running copy.
 - `backups/` is in `.gitignore`.
 
+## Backups (`ops/backup.sh`, `ops/pull-backup.sh`, `ops/restore.sh`)
+- `backup.sh`: host cron as `deploy`, e.g. `30 2 * * * /srv/tg-reader/ops/backup.sh >>"$HOME/backup.log" 2>&1` (the exact line goes to `docs/CHECKLIST.md`). `pg_dump -Fc` inside the `postgres` container → `backups/nightly-<UTC>.dump` (umask 077: dir 700, file 600, `.part` then rename); keeps the newest 7 `nightly-*`; pre-deploy dumps are counted separately. Postgres not running or `pg_dump` failing → exit 1.
+- `pull-backup.sh deploy@<server>` (or `TG_READER_SSH`): weekly from WSL on the PC. Newest `backups/*.dump` (nightly or pre-deploy) → `$TG_READER_BACKUP_DIR` (default `~/tg-reader-backups`, umask 077), downloaded via `ssh cat` as `.part`, sha256 compared with the server copy, then renamed. Warns if the newest dump is ≥ 48 h old (cron not running). Then sets `state.backup_pulled_at` (ISO 8601 UTC string) with `psql` in the `postgres` container over SSH; the only writer of this key. Local copies are never deleted.
+- `restore.sh <dump> [db]` on the server: the database defaults to the check database `tg_restore_check`; `postgres` and `template*` are refused. Asks to type the database name. Creates it if missing, then `pg_restore --clean --if-exists --single-transaction` (an error leaves the database unchanged), prints the counts of `channels` and `posts`.
+  - Live database (`tgreader`): `docker compose stop collector mcp` before, `docker compose up -d --wait` after (also after a failed restore); `mcp` applies newer migrations on start. Data written after the dump is lost; the prompt suggests `ops/backup.sh` first.
+  - Any other database (check): services keep running (they do not use it); the script prints the `dropdb` command to remove it afterwards.
+
 ## Secret rotation (`ops/rotate-secret.sh path|token`)
 - `path` → `MCP_PATH_SECRET`, `token` → `MCP_TOKEN`. New value `openssl rand -hex 24`, written with `sed -i` (GNU sed keeps mode 600); the other secret is unchanged.
 - `docker compose up -d --no-deps --force-recreate --wait caddy`: Caddy reads the secrets from env only at container start. A changed env value already changes the service config hash (compose would recreate), `--force-recreate` makes it unconditional, `--no-deps` leaves `mcp` and `postgres` running. The certificate stays in `caddydata`.
-- Prints the new URL (`https://<MCP_DOMAIN>/<secret>/mcp`) or header (`Authorization: Bearer <token>`) once, plus the claude.ai steps: remove the connector, add it again, check with `ping` in a new chat. The old value stops working at once.
+- Prints the new URL (`https://<MCP_DOMAIN>/<secret>/mcp`) or header (`Authorization: Bearer <token>`) once, plus the claude.ai steps: remove the connector, add it again, check with `status` in a new chat. The old value stops working at once.
 
 ## Compose services
 | Service | Image | Profile | Volumes | Ports | Memory |
 | --- | --- | --- | --- | --- | --- |
 | `postgres` | `postgres:18.7` | — | `pgdata` | none | 512m |
 | `mcp` | project image, target `prod` | — | none | `8000` internal only | 256m |
+| `collector` | project image, target `prod` | `prod` | `tgsession:/session` (only here) | none | 256m |
 | `caddy` | `caddy:2.11.9` | `prod` | `./Caddyfile` (ro), `caddydata:/data` | 80, 443 (TCP) | 128m |
 | `dev` | project image, target `dev` | `dev` | `.:/app` | none | — |
 
 - Logs of all services: driver `local`, `max-size 10m`, `max-file 5`.
 - `caddy` depends on `mcp` (started, not healthy): until `mcp` answers, Caddy returns 502.
+- `collector` depends on `postgres` and `mcp` healthy (`mcp` applies migrations). Healthcheck `python -m app.collector.health` every 5 min: exit 0 if `state.last_pass` is younger than `state.pass_stale_min` (60) minutes, or if there is no `last_pass` yet (fresh install waiting for `ops/login.sh`: an unhealthy collector would fail `up --wait` in `ops/deploy.sh`); else 1. A pass skipped by `flood_until` writes no `last_pass`, so a long flood pause turns it unhealthy. Prints one line; a DB error prints the class name only.
+- `ops/login.sh` = `docker compose run --rm collector python -m app.collector.login`: same image, env and volume as the service; `run` also starts `postgres` and `mcp`.
+- The prod image creates `/session` owned by uid 1000, mode 700; a new `tgsession` volume copies that, so the collector can write `/session/tg.session`.
 - `docker compose down` never with `-v`.
 
 ## Profiles
 - No profile (local, no `.env`): `postgres` + `mcp`. `--profile dev` adds `dev` for tests and lint.
-- `prod` (server, `COMPOSE_PROFILES=prod` in `.env`): adds `caddy` (and the collector later). Locally `caddy` is not needed: no domain.
+- `prod` (server, `COMPOSE_PROFILES=prod` in `.env`): adds `caddy` and `collector`. Locally `caddy` is not needed: no domain.
 - Compose interpolates the whole file regardless of profiles, so `caddy` env uses `${VAR:-default}` (not `${VAR:?}`): `docker compose config` must work without `.env`.
 
 ## Env (`.env.example` lists names)
 | Name | Used by | Note |
 | --- | --- | --- |
 | `COMPOSE_PROFILES` | compose | `prod` on the server |
-| `POSTGRES_PASSWORD` | postgres, mcp, dev | `DATABASE_URL` is built by compose |
+| `POSTGRES_PASSWORD` | postgres, mcp, collector, dev | 32+ chars, `openssl rand -hex 24`; default `local-only` (local only). `DATABASE_URL` is built by compose. Applied only when the `pgdata` volume is first initialised; to change it later: `docker compose exec postgres psql -U tgreader -d tgreader`, there `\password tgreader` (= `ALTER USER`, the password stays out of shell history), then edit `.env` and `docker compose up -d`. Editing `.env` alone is not enough |
 | `MCP_DOMAIN` | caddy | e.g. `mcp.example.com`; default `localhost` |
-| `ALLOWED_IPS` | caddy | space-separated CIDRs; default `160.79.104.0/21` (Anthropic) |
+| `ALLOWED_IPS` | caddy | space-separated CIDRs; default `160.79.104.0/21 153.61.208.0/20` (Anthropic outbound IPv4, [platform.claude.com/docs/en/api/ip-addresses](https://platform.claude.com/docs/en/api/ip-addresses), checked 2026-11-25; no IPv6). Debugging a refused connector: `docs/CHECKLIST.md` «Приёмка в claude.ai (1.11)» |
 | `MCP_PATH_SECRET` | caddy | 32+ chars, `openssl rand -hex 24` |
 | `MCP_TOKEN` | caddy | 32+ chars, `openssl rand -hex 24` |
-| `TG_API_ID`, `TG_API_HASH`, `HEALTHCHECK_URL` | collector (item 2) | |
+| `TG_API_ID`, `TG_API_HASH`, `HEALTHCHECK_URL` | collector | default empty: the collector waits (one log line) until `TG_API_ID`/`TG_API_HASH` and the session exist; `HEALTHCHECK_URL` empty → no ping |
 
 ## Checking the Caddyfile
-`MSYS_NO_PATHCONV=1 docker run --rm -e MCP_DOMAIN=localhost -e MCP_PATH_SECRET=<32 chars> -e MCP_TOKEN=<32 chars> -e ALLOWED_IPS=127.0.0.1/32 -v "$PWD/Caddyfile":/etc/caddy/Caddyfile caddy:2.11.9 caddy validate --config /etc/caddy/Caddyfile` → `Valid configuration`. Also keep `caddy fmt` clean (validate warns otherwise).
+`MSYS_NO_PATHCONV=1 docker run --rm -e MCP_DOMAIN=localhost -e MCP_PATH_SECRET=<32 chars> -e MCP_TOKEN=<32 chars> -e ALLOWED_IPS="160.79.104.0/21 153.61.208.0/20" -v "$PWD/Caddyfile":/etc/caddy/Caddyfile caddy:2.11.9 caddy validate --config /etc/caddy/Caddyfile` → `Valid configuration`. Also keep `caddy fmt` clean (validate warns otherwise).

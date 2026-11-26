@@ -1,0 +1,8 @@
+1. OK: forecast saved · econ_x · #1 · due ~2026-12-20
+2. OK: forecast already saved · econ_x · #1 · due ~2026-12-20
+3. OK: forecast saved · econ_x · #3 · due 2026-11-30
+4. ERROR ref_wrong_channel: rates_y/7 is a post of rates_y, not of econ_x. Write to a channel's memory only its author's words, with a ref to its own post.
+5. OK: outcome saved · econ_x · #1 · hit · hit 1 of 1 · few data
+6. OK: outcome already saved · econ_x · #1 · hit · hit 1 of 1 · few data
+7. ERROR bad_args: forecast #1 is already closed as hit. An outcome is final; see it with memory_read(forecasts=all).
+8. ERROR bad_args: no forecast #99. Pass the #id shown by status() or memory_read(forecasts=open).

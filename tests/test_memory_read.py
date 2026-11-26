@@ -1,0 +1,414 @@
+"""`memory_read` (`app/mcp/tools/memory_read.py`): card modes with version, dossier index,
+digests, the `page_chars` budget, errors."""
+
+import re
+
+import pytest
+
+from app.common.state import set_state
+from app.mcp.memory_common import norm_topic
+from app.mcp.tools.memory_read import memory_read, render
+
+pytestmark = pytest.mark.anyio
+
+CARD = """## Профиль
+Экономист, прорыночный, критикует ЦБ. 3–5 постов в день, много графиков.
+## Линия (≤ 6 тезисов)
+- Инфляция недооценена, снижать ставку рано (с октября) · econ_x/4100
+## Журнал (≤ 10 строк)
+- 11-24: впервые признал риск рецессии · econ_x/4512
+## Досье: темы
+Ставка ЦБ · Бюджет · Смена позиций"""
+HEAD = "Экономист, прорыночный, критикует ЦБ.\nЛиния: инфляция недооценена, ставку не снижать."
+
+
+async def one(db, query: str, params: tuple = ()):
+    cur = await db.execute(query, params)
+    return (await cur.fetchone())[0]
+
+
+async def channel(db, username: str | None, title: str | None = None) -> int:
+    return await one(
+        db,
+        "INSERT INTO channels (username, title) VALUES (%s, %s) RETURNING id",
+        (username, title),
+    )
+
+
+async def post(db, ch: int, msg_id: int) -> int:
+    return await one(
+        db,
+        "INSERT INTO posts (channel_id, msg_id, date) VALUES (%s, %s, now()) RETURNING id",
+        (ch, msg_id),
+    )
+
+
+async def card(db, ch: int | None, text: str, head: str, version: int, at: str) -> None:
+    await db.execute(
+        "INSERT INTO cards (channel_id, text, head, version, updated_at)"
+        " VALUES (%s, %s, %s, %s, %s)",
+        (ch, text, head, version, at),
+    )
+
+
+async def topic(db, title: str) -> int:
+    return await one(
+        db,
+        "INSERT INTO topics (title, norm) VALUES (%s, %s) RETURNING id",
+        (title, norm_topic(title)),
+    )
+
+
+async def row(db, ch, t, kind, day, chars, post_id=None, covers=None) -> None:
+    await db.execute(
+        "INSERT INTO dossier (channel_id, topic_id, kind, date, text, post_id, covers_until)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (ch, t, kind, day, "я" * chars, post_id, covers),
+    )
+
+
+async def digest(
+    db, did: int, text: str, at: str, scope: str | None = "all", posts: int | None = 5
+):
+    await db.execute(
+        "INSERT INTO digests (id, reader_id, created_at, scope, posts_count, text)"
+        " OVERRIDING SYSTEM VALUE VALUES (%s, 1, %s, %s, %s, %s)",
+        (did, at, scope, posts, text),
+    )
+
+
+async def fill(db) -> tuple[int, int]:
+    """econ_x: card, 2 topics (one over `topic_soft`, one with a summary); rates_y: no card,
+    no dossier, 3 forecasts; `_global`: card and a note topic; 3 digests."""
+    econ = await channel(db, "econ_x", "Экономист Х")
+    rates = await channel(db, "rates_y")
+    await card(db, econ, CARD, HEAD, 7, "2026-11-23 21:30+00")  # 11-24 01:30 in Tbilisi
+    await card(
+        db,
+        None,
+        "## Сквозные сюжеты\n- нефть и бюджет",
+        "слежу за нефтью",
+        2,
+        "2026-11-20 08:00+00",
+    )
+    rate, budget, oil = (
+        await topic(db, "Ставка ЦБ"),
+        await topic(db, "Бюджет"),
+        await topic(db, "Нефть"),
+    )
+    p = [await post(db, econ, m) for m in (1, 2, 3, 4)]
+    await row(db, econ, rate, "entry", "2026-11-02", 2500, p[0])
+    await row(db, econ, rate, "shift", "2026-11-24", 2400, p[1])
+    await row(db, econ, budget, "summary", "2026-10-01", 300, covers="2026-10-01")
+    await row(db, econ, budget, "entry", "2026-09-20", 100, p[2])  # covered by the summary
+    await row(db, econ, budget, "entry", "2026-11-03", 120, p[3])
+    await row(db, None, oil, "note", "2026-11-10", 80)
+    r = await post(db, rates, 1)
+    for statement, deadline, status in (
+        ("ставку снизят", "2026-12-20", "open"),
+        ("рубль окрепнет", "2026-12-01", "open"),
+        ("инфляция 8%", "2026-11-01", "hit"),
+    ):
+        await db.execute(
+            "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status)"
+            " VALUES (%s, %s, '2026-10-01', %s, %s, %s)",
+            (rates, r, deadline, statement, status),
+        )
+    await digest(db, 39, "Обзор первый.", "2026-11-22 17:00+00")
+    await digest(db, 40, "Обзор второй.", "2026-11-23 17:00+00", scope=None, posts=None)
+    await digest(db, 41, "Обзор третий:\nнефть дорожает.", "2026-11-24 17:05+00", "Экономика", 1)
+    return econ, rates
+
+
+async def test_snapshot(db, snapshot):
+    await fill(db)
+    out = await render(db, ["@econ_x", "rates_y", "_global", "econ_x"], index=True, digests=2)
+    snapshot("memory_read", out)
+
+
+async def test_card_head_and_none(db):
+    econ, _ = await fill(db)
+    head = await render(db, ["econ_x"], card="head")
+    assert head == "# econ_x · v7 · 2026-11-24\nhead:\n" + HEAD
+    assert await render(db, ["econ_x", "rates_y"], card="none") == "# econ_x\n# rates_y"
+    assert await render(db, [f"#{econ}"], card="none", digests=1) == (
+        "# econ_x\n# digest #41 · 2026-11-24 21:05 · scope Экономика · 1 post\n"
+        "Обзор третий:\nнефть дорожает."
+    )
+
+
+async def test_empty(db):
+    out = await render(db, ["_global"], index=True, digests=3)
+    assert out == "# _global · no card\nindex: 0 topics · dossier 0/40 000 chars"
+
+
+async def test_name_without_username(db):
+    cid = await channel(db, None, "Без имени")
+    assert await render(db, [str(cid)], card="none", index=True) == (
+        "# Без имени\nindex: 0 topics · dossier 0/40 000 chars"
+    )
+
+
+async def test_needs_compaction_from_state(db):
+    await fill(db)
+    await set_state(db, "topic_soft", 400)
+    out = await render(db, ["econ_x"], card="none", index=True)
+    assert out.count("needs_compaction") == 2
+
+
+async def test_budget_names_what_is_left(db):
+    await fill(db)
+    await set_state(db, "page_chars", 700)
+    out = await render(db, ["econ_x", "rates_y", "_global"], digests=3)
+    assert len(out) <= 700
+    assert out.startswith("# econ_x · v7 · 2026-11-24\nhead:\n")
+    assert out.endswith(
+        "left 4: _global, digest #41, digest #40, digest #39. Call memory_read again for them"
+    )
+    assert "# rates_y · no card" in out
+
+
+async def test_block_cut_when_alone_too_long(db):
+    await fill(db)
+    await set_state(db, "page_chars", 300)
+    out = await render(db, ["econ_x"])
+    assert len(out) <= 300
+    assert re.search(r" \[cut, \d+\]$", out)
+
+
+@pytest.mark.parametrize(
+    ("args", "code"),
+    [
+        ({"channels": []}, "bad_args"),
+        ({"channels": [f"c{i}" for i in range(31)]}, "bad_args"),
+        ({"channels": ["econ_x"], "card": "short"}, "bad_args"),
+        ({"channels": ["econ_x"], "digests": -1}, "bad_args"),
+        ({"channels": ["nobody"]}, "unknown_channel"),
+    ],
+)
+async def test_errors(db, args, code):
+    await fill(db)
+    out = await memory_read(db, **args)
+    assert re.fullmatch(rf"ERROR {code}: [^\n]+\. [^\n]+", out)
+
+
+# Topics and forecasts (4.3).
+
+
+async def say(
+    db, ch, t, kind, day, text, post_id=None, covers=None, revoked=False, did=None
+) -> None:
+    """A dossier row; `did` = a fixed id (high, clear of the identity sequence) for snapshots."""
+    fixed = "id, " if did else ""
+    await db.execute(
+        f"INSERT INTO dossier ({fixed}channel_id, topic_id, kind, date, text, post_id,"
+        f" covers_until, revoked_at) {'OVERRIDING SYSTEM VALUE ' if did else ''}"
+        f"VALUES ({'%s, ' if did else ''}%s, %s, %s, %s, %s, %s, %s, CASE WHEN %s THEN now() END)",
+        (*([did] if did else []), ch, t, kind, day, text, post_id, covers, revoked),
+    )
+
+
+# id, msg_id, statement, made, deadline, estimated, status, closed (UTC), outcome note, url
+FORECAST_FIXTURES = [
+    (
+        14,
+        15,
+        "в декабре ставку не снизят",
+        "2026-11-02",
+        "2026-12-20",
+        True,
+        "open",
+        None,
+        None,
+        None,
+    ),
+    (
+        9,
+        16,
+        "ставку сохранят",
+        "2026-08-01",
+        "2026-10-01",
+        False,
+        "hit",
+        "2026-10-01 21:00+00",
+        "ставку сохранили",
+        "https://cbr.ru/press/1",
+    ),
+    (
+        10,
+        17,
+        "рубль по 120",
+        "2026-09-01",
+        "2026-11-01",
+        False,
+        "miss",
+        "2026-11-02 08:00+00",
+        None,
+        None,
+    ),
+    (
+        11,
+        18,
+        "рецессия к ноябрю",
+        "2026-09-05",
+        "2026-11-10",
+        False,
+        "unclear",
+        "2026-11-11 08:00+00",
+        "данных нет",
+        None,
+    ),
+]
+
+
+async def forecast(db, ch: int, posts: dict[int, int], fid, msg_id, *fields) -> None:
+    await db.execute(
+        "INSERT INTO forecasts (id, channel_id, post_id, statement, made_at, deadline,"
+        " deadline_estimated, status, closed_at, outcome_note, outcome_url)"
+        " OVERRIDING SYSTEM VALUE VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (fid, ch, posts[msg_id], *fields),
+    )
+
+
+async def fill_topics(db) -> int:
+    """macro_z: «Инфляция» with a covered entry, an older shift, an active and a revoked
+    summary, an entry after the summary, a revoked entry; «Ставка» with a shift; 4 forecasts.
+    `_global`: «Нефть» with a note and an entry on a post of rates_y."""
+    macro = await channel(db, "macro_z")
+    rates = await channel(db, "rates_y")
+    infl, rate, oil = (
+        await topic(db, "Инфляция"),
+        await topic(db, "Ставка"),
+        await topic(db, "Нефть"),
+    )
+    p = {m: await post(db, macro, m) for m in range(10, 20)}
+    await say(db, macro, infl, "entry", "2026-09-01", "инфляция под контролем", p[10])
+    await say(
+        db, macro, infl, "shift", "2026-09-15", "было: под контролем → стало: выше цели", p[11]
+    )
+    await say(
+        db,
+        macro,
+        infl,
+        "summary",
+        "2026-10-01",
+        "с весны: инфляция недооценена",
+        covers="2026-10-01",
+        did=7001,
+    )
+    await say(
+        db,
+        macro,
+        infl,
+        "summary",
+        "2026-11-02",
+        "неудачное сжатие",
+        covers="2026-11-01",
+        revoked=True,
+    )
+    await say(db, macro, infl, "entry", "2026-10-20", "инфляция ускоряется", p[12])
+    await say(db, macro, infl, "entry", "2026-11-05", "отозванная запись", p[13], revoked=True)
+    await say(db, macro, rate, "shift", "2026-11-24", "было: снизят → стало: не снизят", p[14])
+    for row in FORECAST_FIXTURES:
+        await forecast(db, macro, p, *row)
+    await say(db, None, oil, "note", "2026-11-10", "слежу за нефтью")
+    await say(db, None, oil, "entry", "2026-11-12", "нефть дорожает", await post(db, rates, 7))
+    return macro
+
+
+async def test_topics_snapshot(db, snapshot):
+    await fill_topics(db)
+    out = await render(
+        db,
+        ["macro_z", "_global"],
+        card="none",
+        topics=["инфляция", "Смена позиций", "Нефть", "прогнозы"],
+    )
+    snapshot("memory_read_topics", out)
+
+
+async def test_summary_hides_old_entries_but_not_shifts(db):
+    await fill_topics(db)
+    out = await render(db, ["macro_z"], card="none", topics=["Инфляция"])
+    assert "summary #7001 (to 2026-10-01): с весны" in out
+    assert "[shift] было: под контролем" in out and "инфляция ускоряется" in out
+    assert "инфляция под контролем" not in out  # covered by the summary
+    assert "неудачное сжатие" not in out and "отозванная запись" not in out  # revoked
+
+
+async def test_topic_size_matches_index(db):
+    await fill_topics(db)
+    out = await render(db, ["macro_z"], card="none", index=True, topics=["Инфляция"])
+    line = next(x for x in out.splitlines() if x.startswith("- Инфляция"))
+    head = next(x for x in out.splitlines() if x.startswith("## Инфляция"))
+    assert head.split(" · ")[2:] == line.split(" · ")[1:3]
+
+
+async def test_forecasts_open_all_and_score(db):
+    await fill_topics(db)
+    opened = await render(db, ["macro_z"], card="none", topics=["Ставка"], forecasts="open")
+    assert opened.splitlines()[-2:] == [
+        "## Прогнозы · macro_z · open 1 of 4 · hit 1 of 2 · few data",
+        "- #14 · 2026-11-02 · due ~2026-12-20 · open · в декабре ставку не снизят · macro_z/15",
+    ]
+    await set_state(db, "forecast_min", 2)
+    everything = await render(db, ["macro_z", "_global"], card="none", forecasts="all")
+    assert everything.count("## Прогнозы") == 1  # `_global` has no forecasts
+    assert "## Прогнозы · macro_z · open 1 of 4 · hit 1 of 2\n" in everything
+    assert (
+        "\n- #10 · 2026-09-01 · due 2026-11-01 · miss 2026-11-02 · рубль по 120 · macro_z/17\n"
+        in everything
+    )
+    # «Прогнозы» among the topics reads all of them once, at its place.
+    both = await render(
+        db, ["macro_z"], card="none", topics=["Прогнозы", "Ставка"], forecasts="open"
+    )
+    assert both.count("## Прогнозы") == 1 and "рубль по 120" in both
+    assert both.index("## Прогнозы") < both.index("## Ставка")
+
+
+async def test_forecasts_line_in_head(db):
+    """The server's forecasts line follows the head (card=head|full), never with card=none."""
+    macro = await fill_topics(db)
+    await card(db, macro, "## Профиль\nМакро.", "Макроэкономист.", 3, "2026-11-20 08:00+00")
+    line = "Open forecasts: 1 (12-20) · hit 1 of 2 · few data"
+    full = await render(db, ["macro_z", "_global"])
+    assert full.splitlines()[:6] == [
+        "# macro_z · v3 · 2026-11-20",
+        "head:",
+        "Макроэкономист.",
+        line,
+        "card:",
+        "## Профиль",
+    ]
+    assert full.count("Open forecasts") == 1  # `_global` has no forecasts
+    assert await render(db, ["macro_z"], card="head") == (
+        f"# macro_z · v3 · 2026-11-20\nhead:\nМакроэкономист.\n{line}"
+    )
+    assert await render(db, ["macro_z"], card="none") == "# macro_z"
+
+
+async def test_unknown_topic_is_empty(db):
+    await fill_topics(db)
+    out = await render(db, ["macro_z"], card="none", topics=["Нет такой", "нет  такой!"])
+    assert out == "# macro_z\n## Нет такой · macro_z · 0 chars · 0 entries"
+
+
+async def test_topic_blocks_named_in_left(db):
+    await fill_topics(db)
+    await set_state(db, "page_chars", 450)
+    out = await render(db, ["macro_z"], card="none", topics=["Инфляция", "Ставка"], digests=0)
+    assert len(out) <= 450
+    assert out.endswith("left 1: macro_z: Ставка. Call memory_read again for them")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"channels": ["macro_z"], "topics": ["  ", "Инфляция"]},
+        {"channels": ["macro_z"], "forecasts": "some"},
+    ],
+)
+async def test_topic_errors(db, args):
+    await fill_topics(db)
+    assert (await memory_read(db, **args)).startswith("ERROR bad_args: ")

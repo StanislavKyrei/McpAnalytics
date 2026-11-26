@@ -1,0 +1,7 @@
+## digest
+
+Digest rule one. Digest rule two.
+
+### Sub
+More digest.
+left 3: channel, deep, memory. Call guide(section=...) for each of them

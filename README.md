@@ -4,6 +4,7 @@
 
 - Требования: `docs/spec/concept-v2.md`
 - Что сделать самому: `docs/CHECKLIST.md`
+- Инструкция проекта «Telegram» в claude.ai и скил `tg-digest`: `skill/` (как подключить — `docs/CHECKLIST.md`, пункт 5)
 - Правила для Claude Code: `CLAUDE.md`; команды `/task` и `/auto` — `.claude/commands/`
 - Текущие задания: `docs/tasks/STATUS.md`
 

@@ -10,8 +10,9 @@ One reader (maybe 1–2 more later). A VPS collects posts of ~30 Telegram channe
 Python 3.12+, `uv` (pinned lock). PostgreSQL 18 + `pg_trgm`, `psycopg` 3 (pool, async), plain SQL, own SQL-file migrations (`db/migrations/NNN_name.sql`). Telethon only in `app/collector/`. MCP: official Python SDK `mcp` 2.x (`MCPServer`), Streamable HTTP. Caddy 2 for HTTPS. Exact versions: the plan's «Общие решения»; bumps are a separate task.
 
 ## Map
-- `app/common/` config, DB pool, queries, migration runner, ref/cursor/date helpers
+- `app/common/` config, DB pool, queries, migration runner, target parser, ref/cursor/date helpers
 - `app/collector/` Telethon wrapper, poll loop, joins, recheck, dedup, ads
+- `app/cli/` Python side of `ops/*.sh`, run in the `mcp` container: `import_channels.py`, `memory.py`, `guide.py`
 - `app/mcp/` `server.py` (instructions), `tools/` (11 tools), `formatters.py`, `guide.md`
 - `db/migrations/` · `ops/` server bash scripts · `tests/` · `skill/` thin skill + claude.ai project instructions
 - `docs/spec/` concept (requirements) · `docs/requests/` task requests · `docs/tasks/` plans + `STATUS.md` · `docs/architecture/README.md` topics · `docs/RECIPES.md` multi-module checklists · `docs/CHECKLIST.md` the author's manual steps

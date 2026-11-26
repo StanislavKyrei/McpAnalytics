@@ -1,0 +1,8 @@
+now 2026-11-25 09:12 · last pass 09:00 (1 error, 41 new) · flood: until 09:42 · backup pulled 5 days ago
+unread 7 posts in 4 channels (ads hidden: 1)
+  Экономика 5: econ_x 3, rates_y 2
+  Китай 3: rates_y 2, china_w 1
+  no group 1: Без имени 1
+errors: closed_chan (инвайт истёк или неверен), broken_z (TimeoutError) · collector idle > 60 min: no
+forecasts overdue 2: china_w#2 (10-30) · econ_x#1 (11-20)
+memory: 2 topics need compaction · econ_x dossier 6 600/40 000

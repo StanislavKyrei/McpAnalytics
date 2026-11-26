@@ -1,0 +1,112 @@
+"""`mark_read`: move the read marks forward and save the digest (concept «MCP-сервер» →
+«`mark_read`»).
+
+    OK: 27 channels advanced, 212 posts marked read, digest #41 saved
+
+Marks (reader 1) come from a `fetch_new` cursor (each channel's msg_id, at most its newest
+post) or from `before_date` (each channel's newest post dated before it); `group` limits both.
+`read_until_id` only moves forward. "Posts marked read" = the posts `status` counted as unread
+in the newly read ranges (albums once; no ads, deleted or hidden duplicates), counted in the
+same statement as the update, before it. A digest equal to a saved one is not saved again, so a
+repeated call changes nothing.
+"""
+
+from psycopg import AsyncConnection
+
+from app.common.cursor import decode_cursor
+from app.common.dates import local_tz, parse_local
+from app.mcp.errors import ToolError, tool_errors
+from app.mcp.formatters import ok
+from app.mcp.tools.fetch_new import _selected
+from app.mcp.tools.status import DUP_HIDDEN, POST_KEY, READER
+
+# One statement: every part sees read_state before the update, so the count is of the posts
+# that were unread. A cursor mark above a channel's newest post is lowered to it, so a forged or
+# stale cursor cannot pre-mark posts that have not arrived yet.
+ADVANCE = f"""
+WITH wanted AS (
+  SELECT k.channel_id,
+         LEAST(k.mark, (SELECT max(p.msg_id) FROM posts p WHERE p.channel_id = k.channel_id))
+           AS mark
+  FROM unnest(%(ids)s::bigint[], %(marks)s::bigint[]) AS k(channel_id, mark)
+  UNION ALL
+  SELECT p.channel_id, max(p.msg_id) FROM posts p WHERE p.date < %(before)s::timestamptz
+  GROUP BY p.channel_id
+),
+target AS (
+  SELECT w.channel_id, COALESCE(r.read_until_id, 0) AS old, w.mark AS new
+  FROM wanted w JOIN channels c ON c.id = w.channel_id
+  LEFT JOIN read_state r ON r.channel_id = w.channel_id AND r.reader_id = %(reader)s
+  WHERE w.mark > COALESCE(r.read_until_id, 0)
+    AND (%(only)s::bigint[] IS NULL OR w.channel_id = ANY(%(only)s::bigint[]))
+),
+moved AS (
+  INSERT INTO read_state (reader_id, channel_id, read_until_id)
+  SELECT %(reader)s, channel_id, new FROM target
+  ON CONFLICT (reader_id, channel_id) DO UPDATE
+    SET read_until_id = EXCLUDED.read_until_id, updated_at = now()
+    WHERE read_state.read_until_id < EXCLUDED.read_until_id
+  RETURNING channel_id
+)
+SELECT (SELECT count(*) FROM moved),
+       (SELECT count(DISTINCT (p.channel_id, {POST_KEY}))
+        FROM posts p JOIN target t ON t.channel_id = p.channel_id
+        WHERE p.msg_id > t.old AND p.msg_id <= t.new
+          AND p.deleted_at IS NULL AND NOT p.is_ad AND NOT {DUP_HIDDEN})
+"""
+
+
+async def _save_digest(conn: AsyncConnection, text: str, scope: str, posts: int) -> int:
+    """Id of the digest `text` of reader 1: an equal saved one (a repeated call) or a new one."""
+    cur = await conn.execute(
+        "SELECT id FROM digests WHERE reader_id = %s AND text = %s ORDER BY id DESC LIMIT 1",
+        (READER, text),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        cur = await conn.execute(
+            "INSERT INTO digests (reader_id, scope, posts_count, text)"
+            " VALUES (%s, %s, %s, %s) RETURNING id",
+            (READER, scope, posts, text),
+        )
+        row = await cur.fetchone()
+    return row[0]
+
+
+@tool_errors
+async def mark_read(
+    conn: AsyncConnection,
+    cursor: str | None = None,
+    before_date: str | None = None,
+    group: str | None = None,
+    digest: str | None = None,
+    scope: str | None = None,
+) -> str:
+    """After the digest: marks read up to the last fetch_new cursor, or all before before_date
+    (optionally one group), and saves the digest. Marks only move forward; repeats are safe."""
+    if bool(cursor) == bool(before_date):
+        raise ToolError(
+            "bad_args",
+            "pass exactly one of cursor and before_date",
+            "Pass the last fetch_new cursor, or a date like 2026-11-24 to skip older posts",
+        )
+    marks = decode_cursor(cursor)
+    before = parse_local(before_date, await local_tz(conn), "before_date") if before_date else None
+    only = await _selected(conn, group, None)
+    cur = await conn.execute(
+        ADVANCE,
+        {
+            "reader": READER,
+            "ids": list(marks),
+            "marks": list(marks.values()),
+            "before": before,
+            "only": only,
+        },
+    )
+    channels, posts = await cur.fetchone()
+    parts = [f"{channels} channels advanced", f"{posts} posts marked read"]
+    text = (digest or "").strip()
+    if text:
+        label = (scope or "").strip() or (group or "").strip() or "all"
+        parts.append(f"digest #{await _save_digest(conn, text, label, posts)} saved")
+    return ok(*parts)

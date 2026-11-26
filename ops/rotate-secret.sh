@@ -60,5 +60,5 @@ else
   echo "Add custom connector -> name tg-reader, URL https://$domain/mcp,"
   echo "Request headers: the header above."
 fi
-echo "Then check in a new chat: call ping. The other secret is unchanged;"
+echo "Then check in a new chat: call status. The other secret is unchanged;"
 echo "after a leak of the whole setup rotate it too: $0 $([ "$1" = path ] && echo token || echo path)"

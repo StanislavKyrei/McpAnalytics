@@ -18,5 +18,8 @@ CMD ["sleep", "infinity"]
 FROM base AS prod
 RUN uv sync --locked --no-dev
 COPY . .
-RUN useradd --uid 1000 --create-home app
+# /session: mount point of the collector's `tgsession` volume; a new named volume copies this
+# owner and mode, so the collector (uid 1000) can write the session file.
+RUN useradd --uid 1000 --create-home app \
+    && install -d -o 1000 -g 1000 -m 700 /session
 USER 1000

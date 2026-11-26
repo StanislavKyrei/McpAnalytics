@@ -1,0 +1,30 @@
+"""`ToolError`: the one-line tool error `ERROR <code>: <what>. <todo>`.
+
+Lives in `app/common` so the ref, cursor and date helpers can raise it without importing
+`app/mcp`; `app/mcp/errors.py` reuses it. Codes: concept «MCP-сервер» -> «Общие правила».
+"""
+
+CODES = frozenset(
+    {
+        "unknown_channel",
+        "unknown_ref",
+        "ref_wrong_channel",
+        "too_long",
+        "version_conflict",
+        "similar_topic",
+        "topic_full",
+        "bad_cursor",
+        "bad_args",
+        "limit",
+    }
+)
+
+
+class ToolError(Exception):
+    """`str(error)` is the line the tool returns; `code` is one of `CODES`."""
+
+    def __init__(self, code: str, what: str, todo: str) -> None:
+        if code not in CODES:
+            raise ValueError(f"Unknown tool error code {code!r}. Add it to the concept and CODES.")
+        self.code = code
+        super().__init__(f"ERROR {code}: {what.rstrip('.')}. {todo.rstrip('.')}.")

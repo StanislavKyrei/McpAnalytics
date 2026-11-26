@@ -1,0 +1,236 @@
+"""The tool set through the in-memory MCP client, `echo`, and the `tool_calls` log of `logged`."""
+
+import re
+
+import pytest
+from mcp import Client
+from mcp.server.mcpserver import MCPServer
+
+from app.common.db import connect, make_pool
+from app.mcp import server
+from app.mcp.calllog import logged, strip_texts
+from app.mcp.server import mcp
+
+pytestmark = pytest.mark.anyio
+
+
+@pytest.fixture
+def mcp_db(db_commit, monkeypatch):
+    """The `Client(mcp)` lifespan opens its pool on `DATABASE_URL`: point it at a fresh DB."""
+    monkeypatch.setenv("DATABASE_URL", db_commit)
+    return db_commit
+
+
+async def calls(url: str) -> list[tuple]:
+    async with await connect(url) as conn:
+        cur = await conn.execute(
+            "SELECT tool, args, out_chars, ok, ms >= 0 FROM tool_calls ORDER BY at, tool"
+        )
+        return await cur.fetchall()
+
+
+async def test_tools_and_annotations(mcp_db):
+    async with Client(mcp) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+    # Concept: exactly 11 tools; `echo` is the extra diagnostic tool until 1.12.
+    assert len(set(tools) - {"echo"}) == 11
+    assert set(tools) == {
+        "echo",
+        "guide",
+        "status",
+        "fetch_new",
+        "mark_read",
+        "get_posts",
+        "channel_posts",
+        "search",
+        "memory_read",
+        "remember",
+        "memory_rewrite",
+        "channels",
+    }
+    for name, t in tools.items():
+        assert t.annotations is not None
+        assert t.annotations.read_only_hint is (
+            name not in {"mark_read", "remember", "memory_rewrite", "channels"}
+        )
+        assert t.output_schema is None
+        assert 0 < len(t.description) < 200
+    for name in ("mark_read", "remember", "memory_rewrite"):
+        writes = tools[name].annotations
+        assert (writes.destructive_hint, writes.idempotent_hint) == (False, True)
+    admin = tools["channels"].annotations
+    assert (admin.destructive_hint, admin.idempotent_hint) == (True, True)
+    assert set(tools["channels"].input_schema["properties"]) == {
+        "action",
+        "target",
+        "groups",
+        "side",
+    }
+    assert set(tools["echo"].input_schema["properties"]) == {"n"}
+    assert set(tools["guide"].input_schema["properties"]) == {"section"}
+    assert tools["status"].input_schema.get("properties", {}) == {}
+    assert set(tools["fetch_new"].input_schema["properties"]) == {
+        "group",
+        "channels",
+        "mode",
+        "cursor",
+    }
+    assert set(tools["mark_read"].input_schema["properties"]) == {
+        "cursor",
+        "before_date",
+        "group",
+        "digest",
+        "scope",
+    }
+    assert set(tools["get_posts"].input_schema["properties"]) == {"refs"}
+    assert set(tools["remember"].input_schema["properties"]) == {"items"}
+    assert set(tools["memory_rewrite"].input_schema["properties"]) == {
+        "kind",
+        "channel",
+        "text",
+        "head",
+        "version",
+        "topic",
+        "covers_until",
+    }
+    assert set(tools["channel_posts"].input_schema["properties"]) == {
+        "channel",
+        "since",
+        "until",
+        "mode",
+        "cursor",
+    }
+    assert set(tools["search"].input_schema["properties"]) == {
+        "query",
+        "channels",
+        "group",
+        "since",
+        "until",
+        "limit",
+        "offset",
+    }
+
+
+# One call per tool on an empty DB: answers and errors alike must land in `tool_calls`.
+EVERY_TOOL = {
+    "guide": {"section": "deep"},
+    "status": {},
+    "fetch_new": {"mode": "brief"},
+    "mark_read": {"before_date": "2026-11-24", "digest": "digest text"},
+    "get_posts": {"refs": ["econ_x/1"]},
+    "channel_posts": {"channel": "econ_x"},
+    "search": {"query": "нефть"},
+    "memory_read": {"channels": ["_global"], "index": True, "digests": 1},
+    "remember": {
+        "items": [{"type": "note", "topic": "Интересы", "text": "secret note text"}],
+    },
+    "memory_rewrite": {
+        "kind": "card",
+        "channel": "_global",
+        "text": "secret card text",
+        "head": "secret head text",
+    },
+    "channels": {"action": "list"},
+    "echo": {"n": 5},
+}
+
+
+async def test_every_tool_logged(mcp_db):
+    async with Client(mcp) as c:
+        assert {t.name for t in (await c.list_tools()).tools} == set(EVERY_TOOL)
+        texts = {}
+        for name, args in EVERY_TOOL.items():
+            res = await c.call_tool(name, args)
+            assert len(res.content) == 1 and res.structured_content is None
+            texts[name] = res.content[0].text
+    assert texts["get_posts"].startswith("ERROR unknown_ref: ")
+    assert texts["guide"].startswith("## deep\n")
+    assert not texts["status"].startswith("ERROR")
+    rows = await calls(mcp_db)
+    assert sorted(r[0] for r in rows) == sorted(EVERY_TOOL)
+    for name, args, out_chars, ok, ms_ok in rows:
+        text = texts[name]
+        assert (out_chars, ok, ms_ok) == (len(text), not text.startswith("ERROR"), True)
+        # `args` holds every argument (defaults too) except the stripped texts.
+        assert strip_texts(EVERY_TOOL[name]).items() <= args.items()
+    assert "digest" not in dict((r[0], r[1]) for r in rows)["mark_read"]
+    assert texts["remember"].startswith("1. OK: note saved")
+    assert "secret note text" not in str(dict((r[0], r[1]) for r in rows)["remember"])
+    assert texts["memory_rewrite"] == "OK: card saved · _global · v1"
+    assert "secret" not in str(dict((r[0], r[1]) for r in rows)["memory_rewrite"])
+
+
+@pytest.mark.parametrize("n", [1, 34, 40_000, 200_000])
+async def test_echo_length(mcp_db, n):
+    async with Client(mcp) as c:
+        res = await c.call_tool("echo", {"n": n})
+    assert len(res.content) == 1 and res.structured_content is None
+    text = res.content[0].text
+    assert len(text) == n
+    assert re.fullmatch(r"[а-яё]+", text)
+    assert await calls(mcp_db) == [("echo", {"n": n}, n, True, True)]
+
+
+@pytest.mark.parametrize("n", [0, -5, 200_001])
+async def test_echo_bad_args(mcp_db, n):
+    async with Client(mcp) as c:
+        res = await c.call_tool("echo", {"n": n})
+    text = res.content[0].text
+    assert re.fullmatch(r"ERROR bad_args: [^\n]+\. [^\n]+\.", text)
+    assert await calls(mcp_db) == [("echo", {"n": n}, len(text), False, True)]
+
+
+def test_strip_texts():
+    args = {
+        "channel": "econ_x",
+        "text": "t",
+        "digest": "d",
+        "head": "h",
+        "kind": "card",
+        "items": [{"ref": "econ_x/1", "statement": "s", "note": "n", "text": "t"}, "x"],
+    }
+    assert strip_texts(args) == {
+        "channel": "econ_x",
+        "kind": "card",
+        "items": [{"ref": "econ_x/1"}, "x"],
+    }
+
+
+async def test_logged_texts_and_exception(db_commit, monkeypatch):
+    """Texts never reach `args`; a raising tool is rolled back but still logged with ok=false."""
+
+    async def boom(conn, channel: str, text: str) -> str:
+        await conn.execute("INSERT INTO state (key, value) VALUES ('x', '1')")
+        raise ValueError("secret detail")
+
+    async def fine(conn, channel: str, digest: str) -> str:
+        return "OK: done"
+
+    async with make_pool(db_commit) as pool:
+        monkeypatch.setattr(server, "_pool", pool)
+        with pytest.raises(ValueError):
+            await logged("boom")(boom)(channel="econ_x", text="memory text")
+        assert await logged("fine")(fine)(channel="econ_x", digest="digest text") == "OK: done"
+    assert await calls(db_commit) == [
+        ("boom", {"channel": "econ_x"}, None, False, True),
+        ("fine", {"channel": "econ_x"}, 8, True, True),
+    ]
+    async with await connect(db_commit) as conn:
+        cur = await conn.execute("SELECT count(*) FROM state WHERE key = 'x'")
+        assert await cur.fetchone() == (0,)
+
+
+async def test_exception_text_hidden(mcp_db):
+    """Guard on the SDK: a raising tool answers `isError` without the exception text."""
+
+    async def boom(conn) -> str:
+        raise ValueError("secret detail")
+
+    t = MCPServer(name="t", lifespan=server.lifespan)
+    t.add_tool(logged("boom")(boom), structured_output=False)
+    async with Client(t) as c:
+        res = await c.call_tool("boom", {})
+    assert res.is_error
+    text = " ".join(getattr(part, "text", "") for part in res.content)
+    assert "secret detail" not in text
+    assert await calls(mcp_db) == [("boom", {}, None, False, True)]

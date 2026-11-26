@@ -1,0 +1,5 @@
+OK: summary saved · econ_x · Ставка ЦБ · 120 chars · lost refs: econ_x/3900, rates_y/9
+OK: summary saved · econ_x · Ставка ЦБ · 76 chars · lost refs: econ_x/4100, econ_x/4400
+ERROR bad_args: covers_until 2026-10-31 is before 2026-11-02 of the current summary. Pass 2026-11-02 or later: the new summary replaces the current one.
+ERROR bad_args: Смена позиций is never summarized. Summarize a dossier topic; shifts and forecasts are always read whole.
+ERROR too_long: the topic would have 6031 chars, over 6000. Fold more entries with a later covers_until or shorten the summary.
