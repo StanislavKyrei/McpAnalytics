@@ -49,7 +49,7 @@ async def marks(conn) -> dict[int, int]:
 
 
 async def unread(conn) -> int:
-    line = (await status(conn, NOW)).splitlines()[1]
+    line = (await status(conn, NOW)).splitlines()[2]
     return int(re.match(r"unread (\d+) posts", line)[1])
 
 

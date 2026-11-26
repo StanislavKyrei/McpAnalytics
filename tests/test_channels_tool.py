@@ -1,18 +1,21 @@
-"""`channels` (`app/mcp/tools/channels.py`): list (snapshot `channels_list`, no invite), add
-(targets, queue place, join limit, NOTIFY at commit), status moves, groups, side, errors,
-the call log hides an invite target."""
+"""`channels` (`app/mcp/tools/channels.py`): list (snapshot `channels_list`, no invite,
+subscription segment), add (one target or up to 30 `targets`, `history_days`, queue place,
+join limit, NOTIFY at commit), status moves, groups, side, errors, the call log hides invite
+targets."""
 
 import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.collector import poll
+from app.collector import joins, poll
 from app.common.db import connect, make_pool
+from app.common.state import set_state
 from app.common.targets import NOTIFY
 from app.mcp import server
 from app.mcp.calllog import logged
-from app.mcp.tools.channels import channels
+from app.mcp.tools.channels import _list, channels
+from app.mcp.tools.status import REQUESTED
 
 pytestmark = pytest.mark.anyio
 
@@ -56,7 +59,7 @@ async def groups(conn, cid: int) -> list[str]:
 
 
 async def test_list(db, snapshot):
-    econ = await channel(db, "econ_x", title="Экономист Х", side="ru_state")
+    econ = await channel(db, "econ_x", title="Экономист Х", side="ru_state", member=True)
     for grp in ("Россия", "Экономика"):
         await db.execute("INSERT INTO channel_groups VALUES (%s, %s)", (econ, grp))
     await post(db, econ, 10, DAY - timedelta(days=1))
@@ -69,12 +72,35 @@ async def test_list(db, snapshot):
     await db.execute("INSERT INTO channel_groups VALUES (%s, 'Китай')", (hidden,))
     closed = await channel(db, title="Закрытый", status="error", error="канал закрыт для аккаунта")
     old = await channel(db, "old_y", status="archived")
-    out = await channels(db)
+    asked = await channel(db, title="Ждём", status="joining", error=REQUESTED)
+    later = await channel(db, "later_z", status="new")
+    await set_state(db, "join_flood_until", (DAY + timedelta(hours=2)).isoformat())
+    out = await _list(db, DAY)
     assert SECRET not in out
-    assert await channels(db, "list", target=f"t.me/+{SECRET}") == out
-    # Ids depend on the sequence (rolled-back tests advance it): number them 1..4.
-    ids = {f"#{cid} ": f"#{n} " for n, cid in enumerate((econ, hidden, closed, old), 1)}
+    assert await channels(db, "list", target=f"t.me/+{SECRET}") == await channels(db)
+    # Ids depend on the sequence (rolled-back tests advance it): number them 1..6.
+    order = (econ, hidden, closed, old, asked, later)
+    ids = {f"#{cid} ": f"#{n} " for n, cid in enumerate(order, 1)}
     snapshot("channels_list", re.sub(r"^#\d+ ", lambda m: ids[m[0]], out, flags=re.M))
+
+
+async def test_list_queue_waits(db):
+    """The queue skips members and a pending request; past flood → the 24 h limit, if spent."""
+    await channel(db, "member_a", status="new", member=True)
+    await channel(db, "asked_b", status="joining", error=REQUESTED)
+    await channel(db, "queued_c", status="joining")
+    await set_state(db, "join_flood_until", (DAY - timedelta(minutes=1)).isoformat())
+    out = await _list(db, DAY)
+    assert "member_a · new · member · unread" in out
+    assert "asked_b · joining · request pending · unread" in out
+    assert "queued_c · joining · in queue 1 · unread" in out
+    await set_state(db, "join_per_day", 1)
+    await channel(db, "joined_d", joined_at=await one(db, "SELECT now()"), member=True)
+    assert "queued_c · joining · in queue 1 · join waits: limit · unread" in await _list(db, DAY)
+    later = (DAY + timedelta(days=1, hours=2)).isoformat()
+    await set_state(db, "join_flood_until", later)
+    assert "in queue 1 · join flood until 11-25 16:05 · unread" in await _list(db, DAY)
+    assert REQUESTED == joins.REQUESTED  # the MCP copy of the collector's text
 
 
 async def test_list_empty(db):
@@ -87,7 +113,7 @@ async def test_add_queue_and_join_limit(db):
     await channel(db, "joined_a", joined_at=now - timedelta(hours=1))
     await channel(db, "joined_b", joined_at=now - timedelta(hours=25))
     out = await channels(db, "add", "@econ_x", groups=[" Китай", "Китай", ""], side=" cn ")
-    assert out == "OK: econ_x added, place in queue 2, joins left in 24 h: 9 of 10"
+    assert out == "OK: econ_x added, place in queue 2, joins left in 24 h: 14 of 15"
     cid = await one(db, "SELECT id FROM channels WHERE username = 'econ_x'")
     assert await row(db, cid) == ("new", "cn", None)
     assert await groups(db, cid) == ["Китай"]
@@ -96,7 +122,7 @@ async def test_add_queue_and_join_limit(db):
 async def test_add_invite_hidden(db):
     out = await channels(db, "add", f"https://t.me/+{SECRET}")
     cid = await one(db, "SELECT id FROM channels WHERE invite = %s", (SECRET,))
-    assert out == f"OK: #{cid} added, place in queue 1, joins left in 24 h: 10 of 10"
+    assert out == f"OK: #{cid} added, place in queue 1, joins left in 24 h: 15 of 15"
     again = await channels(db, "add", f"t.me/joinchat/{SECRET}", groups=["Китай"])
     assert again == f"OK: #{cid} already known, status new"
     assert await one(db, "SELECT count(*) FROM channels") == 1
@@ -112,6 +138,75 @@ async def test_add_known_keeps_status(db):
     assert await row(db, cid) == ("paused", "ru_state", None)
     assert await groups(db, cid) == ["Россия"]
     assert await one(db, "SELECT count(*) FROM channels") == 1
+
+
+async def test_add_history_days_only_new(db):
+    out = await channels(db, "add", "econ_x", history_days=7)
+    assert out == "OK: econ_x added, place in queue 1, joins left in 24 h: 15 of 15"
+    await channel(db, "rates_y")
+    again = await channels(db, "add", "@rates_y", history_days=90)
+    assert again == "OK: rates_y already known, status active, history_days unchanged"
+    cur = await db.execute("SELECT username, history_days FROM channels ORDER BY id")
+    assert await cur.fetchall() == [("econ_x", 7), ("rates_y", None)]
+    assert await channels(db, "add", "@rates_y") == "OK: rates_y already known, status active"
+
+
+async def test_add_targets_hides_invites(db_commit, monkeypatch):
+    """30 targets (new, known, bad, invites): a numbered line each, no invite hash in the
+    answer or in `tool_calls.args`; `history_days` only on the new rows."""
+    news = [f"chan_{i:02}" for i in range(20)]
+    invites = [f"https://t.me/+{SECRET}{i}" for i in range(5)]
+    known = ["@known_a", f"t.me/joinchat/{SECRET}"]
+    bad = [f"https://evil.example/+{SECRET}", "x", ""]
+    targets = [*news, *invites, *known, *bad]
+    assert len(targets) == 30
+    tool = logged("channels")(channels)
+    async with make_pool(db_commit) as pool:
+        monkeypatch.setattr(server, "_pool", pool)
+        async with pool.connection() as conn:
+            await channel(conn, "known_a")
+            await channel(conn, status="new", invite=SECRET)  # queued, place 1
+        out = await tool(action="add", targets=targets, groups=["Китай"], history_days=7)
+    lines = out.split("\n")
+    assert lines[0] == "OK: 30 targets: 25 added, 2 already known, 3 bad"
+    assert lines[1] == "1. chan_00 added, place in queue 2"
+    assert re.fullmatch(r"21\. #\d+ added, place in queue 22", lines[21])
+    assert lines[26] == "26. known_a already known, status active, history_days unchanged"
+    assert re.fullmatch(r"27\. #\d+ already known, status new, history_days unchanged", lines[27])
+    assert lines[28].startswith("28. ERROR bad_args: target is not a channel username")
+    assert lines[30].startswith("30. ERROR bad_args: ")
+    assert lines[31] == "joins left in 24 h: 15 of 15, 1 per pass"
+    assert SECRET not in out
+    async with await connect(db_commit) as conn:
+        args = await one(conn, "SELECT args FROM tool_calls")
+        cur = await conn.execute("SELECT count(*) FILTER (WHERE history_days = 7) FROM channels")
+        assert (await cur.fetchone())[0] == 25
+        cur = await conn.execute(
+            "SELECT count(*) FROM channel_groups g JOIN channels c ON c.id = g.channel_id"
+        )
+        assert (await cur.fetchone())[0] == 27
+    assert args["targets"] == [*news, *["hidden"] * 5, "@known_a", "hidden", *["hidden"] * 3]
+    assert SECRET not in str(args)
+
+
+@pytest.mark.parametrize(
+    ("args", "start"),
+    [
+        ({"targets": ["econ_x"] * 31}, "ERROR bad_args: targets has 31 entries."),
+        ({"targets": []}, "ERROR bad_args: targets has 0 entries."),
+        ({"targets": ["econ_x"], "target": "rates_y"}, "ERROR bad_args: add takes target or"),
+        ({"targets": ["econ_x"], "history_days": 0}, "ERROR bad_args: history_days is out of"),
+        ({"target": "econ_x", "history_days": 366}, "ERROR bad_args: history_days is out of"),
+        (
+            {"action": "pause", "target": "econ_x", "targets": ["econ_x"]},
+            "ERROR bad_args: targets and history_days are only for add.",
+        ),
+    ],
+)
+async def test_add_targets_errors_write_nothing(db, args, start):
+    out = await channels(db, **{"action": "add", **args})
+    assert out.startswith(start)
+    assert await one(db, "SELECT count(*) FROM channels") == 0
 
 
 async def test_add_bad_target_not_echoed(db):
@@ -134,16 +229,25 @@ async def test_add_bad_target_not_echoed(db):
     ],
 )
 async def test_moves(db, action, before, after, answer):
-    cid = await channel(db, "econ_x", status=before)
+    cid = await channel(db, "econ_x", status=before, member=True)
     assert (await channels(db, action, "@econ_x")).startswith(f"OK: {answer}")
     assert (await row(db, cid))[0] == after
+
+
+async def test_resume_paused_not_member_queues(db):
+    """The account left a paused channel (recheck): resume puts it in the join queue."""
+    await channel(db, "first_x", status="new")
+    cid = await channel(db, "econ_x", status="paused")
+    out = await channels(db, "resume", "econ_x")
+    assert out == "OK: econ_x paused → new, place in queue 2, joins left in 24 h: 15 of 15"
+    assert await row(db, cid) == ("new", None, None)
 
 
 @pytest.mark.parametrize("before", ["error", "archived"])
 async def test_resume_to_new_clears_error(db, before):
     cid = await channel(db, "econ_x", status=before, error="инвайт истёк или неверен")
     out = await channels(db, "resume", f"#{cid}")
-    assert out == f"OK: econ_x {before} → new, place in queue 1, joins left in 24 h: 10 of 10"
+    assert out == f"OK: econ_x {before} → new, place in queue 1, joins left in 24 h: 15 of 15"
     assert await row(db, cid) == ("new", None, None)
 
 

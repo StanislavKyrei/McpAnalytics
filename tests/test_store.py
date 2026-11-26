@@ -1,4 +1,4 @@
-"""Collector writes (`app/collector/store.py`) and the columns of `002_collector.sql`."""
+"""Collector writes (`app/collector/store.py`) and the columns of `002_collector.sql`, `004`."""
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
@@ -51,6 +51,14 @@ async def test_002_columns_defaults(db):
     assert await one(db, "SELECT joined_at, old_usernames FROM channels WHERE id = %s", (ch,)) == (
         None,
         [],
+    )
+
+
+async def test_004_columns_defaults(db):
+    ch = await channel(db)
+    assert await one(db, "SELECT member, history_days FROM channels WHERE id = %s", (ch,)) == (
+        False,
+        None,
     )
 
 

@@ -1,25 +1,36 @@
 """`status`: the first call of every reading (concept «MCP-сервер» → «`status`»).
 
     now 2026-11-25 09:12 · last pass 09:00 (ok, 41 new) · flood: none · backup pulled 5 days ago
-    unread 212 posts in 27 channels (ads hidden: 9)
+    joins: 3 queued · 4/15 in 24 h · join flood: none
+    unread 212 posts in 27 channels (ads hidden: 9) · full ≈ 184k chars · brief ≈ 61k · …
       Экономика 64: econ_x 12, rates_y 9
+    plan full: 3 parts of ≤ 90k chars
+      part 1/3 ≈ 88k · Экономика: #1, #3, #7
+      …
     errors: closed_chan (invite expired) · collector idle > 60 min: no
     forecasts overdue 2: econ_x#14 (12-20) · macro_z#3 (11-30)
     memory: 3 topics need compaction · econ_x dossier 36 800/40 000
 
-Unread = posts of reader 1 with `msg_id > read_until_id`, not deleted, not ads, not duplicates;
-an album (`grouped_id`) counts as one post. Empty tables give the same lines with zeros.
+Unread = posts of reader 1 with `msg_id > read_until_id`, not deleted, not ads, not duplicates,
+of channels neither `paused` nor `archived`; an album (`grouped_id`) counts as one post. Empty
+tables give the same lines with zeros. The volume estimate per mode (`unread_channels`) is what
+the `fetch_new` pages of that mode would hold, in thousands of chars rounded up. The plan of
+parts of `mode` (`app/mcp/parts.py`) is shown only when the unread needs more than one part.
 """
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from math import ceil
 from zoneinfo import ZoneInfo
 
 from psycopg import AsyncConnection
 
 from app.common.dates import local_tz, show, show_short
 from app.common.state import get_state
-from app.mcp.formatters import SEP, cut, spaced
+from app.mcp.errors import ToolError, tool_errors
+from app.mcp.formatters import SEP, cut, post_text, spaced
+from app.mcp.parts import plan_lines
 
 READER = 1
 # Concept «Риски»: weekly pulls; status reminds when the last one is older than this.
@@ -34,19 +45,48 @@ DUP_HIDDEN = f"""(p.dup_of IS NOT NULL AND EXISTS (
   LEFT JOIN read_state ro ON ro.channel_id = o.channel_id AND ro.reader_id = {READER}
   WHERE o.id = p.dup_of AND o.deleted_at IS NULL AND NOT o.is_ad
     AND o.msg_id > COALESCE(ro.read_until_id, 0)))"""
+# The collector's join queue (`channels list`, `status`): not a member, no pending join
+# request; place by id. `REQUESTED` = `app/collector/joins.py` `REQUESTED` (no Telethon here).
+REQUESTED = "заявка подана, ждём одобрения"
+QUEUED = f"""(c.status IN ('new', 'joining') AND NOT c.member
+  AND c.error IS DISTINCT FROM '{REQUESTED}')"""
+QUEUE_SIZE = f"SELECT count(*) FROM channels c WHERE {QUEUED}"
+# The collector's join limit: real joins (`joined_at`) in the rolling 24 h.
+JOINED_24H = "SELECT count(*) FROM channels WHERE joined_at > now() - interval '24 hours'"
 
+# The volume estimate of `fetch_new` pages: a unit's text (an album's parts together) cut to
+# `mode_chars[mode]`, plus `POST_LINE_CHARS` per unit (head line `[ref] date · views · media`,
+# newlines, `[cut, N]`, `also:`) and, per channel with unread posts, `CHANNEL_LINE_CHARS`
+# (`== name · groups · side · card vN`, the forecasts line) and its card head. Layout constants,
+# not settings: fitted by `tests/test_status.py` `test_volume_matches_fetch_new`.
+MODES = ("full", "brief", "headlines")
+POST_LINE_CHARS = 50
+CHANNEL_LINE_CHARS = 60
+
+# Unread units per channel (`posts`: shown, `ads`: hidden ads) with their text length summed
+# per mode; `fetch_new` shows the same units.
 UNREAD = f"""
-SELECT {NAME}, posts, ads, ARRAY(SELECT grp FROM channel_groups g WHERE g.channel_id = c.id)
+SELECT c.id, {NAME}, u.posts, u.ads,
+       ARRAY(SELECT grp FROM channel_groups g WHERE g.channel_id = c.id ORDER BY grp),
+       u.full_text, u.brief_text, u.headlines_text, COALESCE(length(k.head), 0)
 FROM (
-  SELECT p.channel_id,
-         count(DISTINCT {POST_KEY}) FILTER (WHERE NOT p.is_ad AND NOT {DUP_HIDDEN}) AS posts,
-         count(DISTINCT {POST_KEY}) FILTER (WHERE p.is_ad) AS ads
-  FROM posts p
-  LEFT JOIN read_state r ON r.channel_id = p.channel_id AND r.reader_id = %s
-  WHERE p.msg_id > COALESCE(r.read_until_id, 0) AND p.deleted_at IS NULL
-  GROUP BY p.channel_id
+  SELECT channel_id, count(*) FILTER (WHERE shown) AS posts, count(*) FILTER (WHERE ad) AS ads,
+         COALESCE(sum(least(chars, %(full)s)) FILTER (WHERE shown), 0) AS full_text,
+         COALESCE(sum(least(chars, %(brief)s)) FILTER (WHERE shown), 0) AS brief_text,
+         COALESCE(sum(least(chars, %(headlines)s)) FILTER (WHERE shown), 0) AS headlines_text
+  FROM (
+    SELECT p.channel_id, bool_or(NOT p.is_ad AND NOT {DUP_HIDDEN}) AS shown,
+           bool_or(p.is_ad) AS ad, sum(length(btrim(p.text))) AS chars
+    FROM posts p
+    LEFT JOIN read_state r ON r.channel_id = p.channel_id AND r.reader_id = %(reader)s
+    WHERE p.msg_id > COALESCE(r.read_until_id, 0) AND p.deleted_at IS NULL
+    GROUP BY p.channel_id, {POST_KEY}
+  ) units
+  GROUP BY channel_id
 ) u JOIN channels c ON c.id = u.channel_id
-ORDER BY posts DESC, 1
+LEFT JOIN cards k ON k.channel_id = c.id
+WHERE c.status NOT IN ('paused', 'archived') AND (u.posts > 0 OR u.ads > 0)
+ORDER BY u.posts DESC, 2
 """
 
 ERRORS = f"""
@@ -77,6 +117,18 @@ WHERE d.revoked_at IS NULL
            ELSE s.id IS NULL OR d.kind = 'shift' OR d.date > s.covers_until END
 GROUP BY 1, d.topic_id
 """
+
+
+@dataclass
+class Unread:
+    """A channel with unread posts or hidden ads; `chars` = estimated `fetch_new` chars per mode."""
+
+    id: int
+    name: str
+    groups: list[str]  # sorted; empty = no group
+    posts: int
+    ads: int
+    chars: dict[str, int]
 
 
 def _utcnow() -> datetime:
@@ -122,17 +174,44 @@ async def _head(conn: AsyncConnection, now: datetime, tz: ZoneInfo) -> str:
     return SEP.join(parts)
 
 
-async def _unread(conn: AsyncConnection) -> list[str]:
-    cur = await conn.execute(UNREAD, (READER,))
-    rows = [r for r in await cur.fetchall() if r[1] or r[2]]
-    total = sum(r[1] for r in rows)
-    ads = sum(r[2] for r in rows)
-    with_posts = [r for r in rows if r[1]]
-    lines = [f"unread {total} posts in {len(with_posts)} channels (ads hidden: {ads})"]
+async def _joins(conn: AsyncConnection, now: datetime, tz: ZoneInfo) -> str:
+    queued = (await (await conn.execute(QUEUE_SIZE)).fetchone())[0]
+    joined = (await (await conn.execute(JOINED_24H)).fetchone())[0]
+    per_day = await get_state(conn, "join_per_day")
+    flood = _at(await get_state(conn, "join_flood_until"))
+    wait = f"until {_clock(flood, now, tz)}" if flood and flood > now else "none"
+    return SEP.join(
+        [f"joins: {queued} queued", f"{joined}/{per_day} in 24 h", f"join flood: {wait}"]
+    )
+
+
+async def unread_channels(conn: AsyncConnection) -> list[Unread]:
+    """Channels with unread posts or hidden ads, by posts desc, then name."""
+    limits = await get_state(conn, "mode_chars")
+    cur = await conn.execute(UNREAD, {"reader": READER} | {m: limits[m] for m in MODES})
+    out = []
+    for cid, name, posts, ads, groups, *texts, head in await cur.fetchall():
+        frame = posts * POST_LINE_CHARS + CHANNEL_LINE_CHARS + head if posts else 0
+        chars = {m: int(text) + frame for m, text in zip(MODES, texts, strict=True)}
+        out.append(Unread(cid, name, groups, posts, ads, chars))
+    return out
+
+
+def _unread(rows: list[Unread]) -> list[str]:
+    total = sum(r.posts for r in rows)
+    ads = sum(r.ads for r in rows)
+    with_posts = [r for r in rows if r.posts]
+    volume = [f"{m} ≈ {ceil(sum(r.chars[m] for r in rows) / 1000)}k" for m in MODES]
+    volume[0] += " chars"
+    lines = [
+        SEP.join(
+            [f"unread {total} posts in {len(with_posts)} channels (ads hidden: {ads})", *volume]
+        )
+    ]
     groups: dict[str, list[tuple[str, int]]] = defaultdict(list)
-    for name, posts, _, grps in with_posts:  # already sorted by posts desc, name
-        for grp in grps or ["no group"]:
-            groups[grp].append((name, posts))
+    for r in with_posts:  # already sorted by posts desc, name
+        for grp in r.groups or ["no group"]:
+            groups[grp].append((r.name, r.posts))
     ranked = sorted(groups.items(), key=lambda g: (-sum(n for _, n in g[1]), g[0]))
     for grp, chans in ranked:
         listed = ", ".join(f"{name} {n}" for name, n in chans)
@@ -172,12 +251,23 @@ async def _memory(conn: AsyncConnection) -> str:
     return f"memory: {need} topics need compaction{SEP}{dossier}/{spaced(limit)}"
 
 
-async def render(conn: AsyncConnection, now: datetime) -> str:
-    """The status text at the UTC moment `now`, cut to `state.page_chars`."""
+async def render(
+    conn: AsyncConnection, now: datetime, mode: str = "full", max_parts: int | None = None
+) -> str:
+    """The status text at the UTC moment `now` with the plan of `mode` in at most `max_parts`
+    parts (None → `state.parts_max`), cut to `state.page_chars`."""
+    post_text("", mode, await get_state(conn, "mode_chars"))  # an unknown mode fails first
+    if max_parts is not None and max_parts < 1:
+        raise ToolError("bad_args", f"max_parts={max_parts} is below 1", "Pass 1 or more")
+    if max_parts is None:
+        max_parts = await get_state(conn, "parts_max")
     tz = await local_tz(conn)
+    rows = await unread_channels(conn)
     lines = [
         await _head(conn, now, tz),
-        *await _unread(conn),
+        await _joins(conn, now, tz),
+        *_unread(rows),
+        *plan_lines(rows, mode, await get_state(conn, "part_chars"), max_parts),
         await _errors(conn, now),
         await _forecasts(conn, now.astimezone(tz).date()),
         await _memory(conn),
@@ -187,7 +277,8 @@ async def render(conn: AsyncConnection, now: datetime) -> str:
     return out if len(out) <= limit else cut(out, limit - len(f" [cut, {len(out)}]"))
 
 
-async def status(conn: AsyncConnection) -> str:
-    """Start every reading here. Shows collector health, backup age, unread posts by group and
-    channel, channel errors, overdue forecasts and memory that needs compaction."""
-    return await render(conn, _utcnow())
+@tool_errors
+async def status(conn: AsyncConnection, mode: str = "full", max_parts: int | None = None) -> str:
+    """Start every reading here: collector health, joins, unread by group with its size per mode,
+    the plan of parts of mode within max_parts, errors, overdue forecasts, memory to compact."""
+    return await render(conn, _utcnow(), mode, max_parts)

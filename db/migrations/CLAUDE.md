@@ -7,6 +7,7 @@ The only place the schema changes (Hard rule 7). Plain SQL, one file per change;
 - `001_init.sql` — concept SQL: `pg_trgm`; `channels`, `channel_groups`, `readers`, `read_state`, `posts` (generated `tsv`; `posts_tsv_idx`, `posts_trgm_idx`, `posts_ch_date_idx`, `posts_grouped_idx`, `posts_fwd_idx`), `cards`, `card_history`, `topics`, `dossier`, `forecasts`, `digests`, `tool_calls`, `state`; trigger `cards_history_trg` (`card_history_keep`); row `readers (1, 'owner')`.
 - `002_collector.sql` — `channels.joined_at` (rolling 24 h join limit), `channels.old_usernames` (old refs keep resolving).
 - `003_memory.sql` — unique `dossier_ref_uq`, `forecasts_post_statement_uq`: repeated memory items insert nothing.
+- `004_subscription.sql` — `channels.member` (account is in the channel, default `false`; set `true` for existing `active`/`paused`), `channels.history_days` (`CHECK 1–365`, NULL = `state.history_days`).
 
 ## Contracts
 - Name `NNN_name.sql` (`migrate.NAME`); next number = highest + 1. The runner records `version` + file name in `schema_migrations`, which it creates itself (`CREATE_TABLE`), not a file.

@@ -13,9 +13,10 @@ Source: concept «База данных». On a mismatch the code (`db/migration
 | `001_init.sql` | concept SQL (comments translated to English) + `card_history` trigger + `readers (1,'owner')` |
 | `002_collector.sql` | `channels.joined_at timestamptz` (real joins, rolling 24 h join limit), `channels.old_usernames text[] NOT NULL DEFAULT '{}'` (previous names for old refs) |
 | `003_memory.sql` | unique indexes against memory duplicates: `dossier_ref_uq` on `dossier (COALESCE(channel_id, 0), topic_id, post_id, kind) WHERE post_id IS NOT NULL`, `forecasts_post_statement_uq` on `forecasts (post_id, statement)` |
+| `004_subscription.sql` | `channels.member boolean NOT NULL DEFAULT false` (the account is in the channel), `channels.history_days int` `CHECK 1–365` (per-channel history depth, NULL = `state.history_days`); sets `member = true` for `active` and `paused` rows |
 
 ## Tables
-- `channels` — one row per source. `status` ∈ `new, joining, active, paused, archived, error` (`CHECK`); `username` unique case-insensitively (`channels_username_uq` on `lower(username)`, NULLs allowed); `tg_id` unique. `invite` is a secret: never returned by MCP, never logged. `last_collected_id` only grows. `joined_at` is set only on a real join (002). `old_usernames` holds replaced usernames, each once, a case-only change is not a rename (002); filled only at join (A7).
+- `channels` — one row per source. `status` ∈ `new, joining, active, paused, archived, error` (`CHECK`); `username` unique case-insensitively (`channels_username_uq` on `lower(username)`, NULLs allowed); `tg_id` unique. `invite` is a secret: never returned by MCP, never logged. `last_collected_id` only grows. `joined_at` is set only on a real join (002). `old_usernames` holds replaced usernames, each once, a case-only change is not a rename (002); filled at identification (`Joiner._save`) and by the channels check once per `recheck_hours` (`recheck.check_channels`, `active`/`paused` only), so a rename shows up within `recheck_hours`. `member` = the account is in the channel, default `false`; `history_days` = history depth of this channel, NULL = `state.history_days`, `CHECK (history_days BETWEEN 1 AND 365)` (004).
 - `channel_groups (channel_id, grp)` — group membership, PK on both.
 - `readers (id, name)` — one row `(1, 'owner')` inserted by `001`.
 - `read_state (reader_id, channel_id, read_until_id)` — read mark; `read_until_id` only moves forward (`mark_read` `ADVANCE`, `joins.py` `READ_ALL`).
@@ -41,22 +42,25 @@ Each function takes a connection; the caller owns the transaction.
 - `forecasts (channel_id, post_id NOT NULL, made_at, deadline, deadline_estimated, statement ≤ 400, status, outcome_note, outcome_url, closed_at)`; `status` ∈ `open, hit, miss, unclear`; partial index on `deadline` for open ones; unique `forecasts_post_statement_uq` (003) on `(post_id, statement)`.
 
 ### Service
-- `digests (reader_id, scope, posts_count, text)` — saved by `mark_read`; the same text is not saved twice.
+- `digests (reader_id, scope, posts_count, text)` — saved by `mark_read`; `scope` = its `scope` argument (a part's label, `часть 1/3 · Экономика`), else the group, else `all`; the same text is not saved twice.
 - `tool_calls (at, tool, args jsonb, ms, out_chars, ok)` — every MCP call (`app/mcp/calllog.py`); no memory or digest texts in `args` (`TEXT_KEYS`). Both tables grow without cleanup (A23).
 - `state (key PK, value jsonb)` — tunables and service marks, see below.
 
 ## `state` keys
 `app/common/state.py`: `DEFAULTS` holds every key (`None` = no value until written); `get_state(conn, key)` returns the row value or the default (unknown key without a row → `KeyError`); `set_state(conn, key, value)` upserts a JSON value. The caller owns the transaction. No secrets in `state`. `tests/test_schema.py` `test_defaults_cover_concept_keys` checks that `DEFAULTS` equals the concept key list.
 
-Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code writes only `flood_until`, `last_pass`, `last_recheck_at`, `guide`, `backup_pulled_at`. Readers: collector modules are `app/collector/*.py`, tools are `app/mcp/tools/*.py`. The collector reads its keys per pass (`tg.py` `Tg.create`) or per call, so a change applies without a restart.
+Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code writes only `flood_until`, `join_flood_until`, `last_pass`, `last_recheck_at`, `guide`, `backup_pulled_at`. Readers: collector modules are `app/collector/*.py`, tools are `app/mcp/tools/*.py`. The collector reads its keys per pass (`tg.py` `Tg.create`) or per call, so a change applies without a restart.
 
 | Key | Default | Meaning | Read (r) / written (w) by |
 |---|---|---|---|
 | `poll_minutes` | 20 | collector pass period | r `poll.py` |
-| `history_days` | 30 | history loaded for a new channel | r `joins.py` |
+| `history_days` | 30 | history loaded for a new channel unless `channels.history_days` is set | r `joins.py` |
 | `recheck_hours` | 6 | recheck period | r `recheck.py` |
 | `recheck_days` | 3 | how old posts are rechecked | r `recheck.py` |
-| `join_per_day` | 10 | joins per rolling 24 h | r `joins.py`, `channels` |
+| `join_per_day` | 15 | joins per rolling 24 h | r `joins.py`, `channels`, `status` |
+| `join_per_pass` | 1 | joins per collector pass | r `joins.py`, `channels` (`targets` answer) |
+| `resolve_per_pass` | 5 | username resolves per pass for queued channels | r `joins.py` |
+| `join_flood_until` | — | ISO 8601 UTC; no join-area Telegram calls (joins, invites, leaves, resolves) until then | r/w `tg.py`; r `status`, `channels` |
 | `flood_wait_max_s` | 30 | longer FloodWait → `flood_until` | r `tg.py` |
 | `flood_until` | — | ISO 8601 UTC; no Telegram calls until then | r/w `tg.py`; r `status` |
 | `request_gap_s` | 1 | min seconds between starts of two Telegram requests | r `tg.py` |
@@ -67,7 +71,9 @@ Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code 
 | `dup_window_days` | 7 | duplicate search window | r `dedup.py` |
 | `page_chars` | 40000 | max MCP response size (A1) | r `status`, `fetch_new`, `posts`, `search`, `channels`, `memory_read`, `remember`, `guide` |
 | `page_per_channel` | 15 | posts per channel per page | r `fetch_new` |
-| `mode_chars` | `{full: 1200, brief: 300, headlines: 120}` | post text cut per mode | r `fetch_new`, `posts` |
+| `mode_chars` | `{full: 1200, brief: 300, headlines: 120}` | post text cut per mode | r `fetch_new`, `posts`, `status` |
+| `part_chars` | 90000 | budget of one unread part (chars) | r `status` |
+| `parts_max` | 3 | default max number of unread parts (`status` `max_parts`) | r `status` |
 | `card_max` | 3500 | card length, else `too_long`; repeats a DB `CHECK` (A15) | r `memory_rewrite` |
 | `head_max` | 800 | card head length, else `too_long`; repeats a DB `CHECK` (A15) | r `memory_rewrite` |
 | `topic_soft` | 4500 | topic size that asks for compaction | r `remember`, `memory_read`, `status`, `app/cli/memory.py` |
@@ -77,7 +83,6 @@ Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code 
 | `entry_max` | 400 | max text of an entry / shift / note, else `too_long` | r `remember` |
 | `dossier_warn` | 36000 | channel dossier size above which `remember` adds `dossier_near_limit` | r `remember` |
 | `forecast_min` | 5 | fewer closed (hit/miss) forecasts → «hit N of M» marked as too little data | r `app/mcp/memory_common.py` `forecast_scores` |
-| `unread_warn` | 300 | unread count warning | none (A16) |
 | `timezone` | `Asia/Tbilisi` | display timezone | r `app/common/dates.py` `local_tz` |
 | `last_pass` | — | last pass `{at: ISO 8601 UTC, new_posts, errors: {channel: text}}` | w `store.py` `write_last_pass`; r `health.py`, `status` |
 | `last_recheck_at` | — | ISO 8601 UTC start of the last finished recheck; due again after `recheck_hours` | r/w `recheck.py` |

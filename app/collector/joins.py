@@ -1,11 +1,16 @@
 """New and archived channels, run at the start of every pass (concept «Новый канал»).
 
-`new`/`joining` -> identify by invite (`CheckChatInvite`) or username (`ResolveUsername`, or
-`GetChannels` once `tg_id` is known), store `tg_id`/`access_hash` (status `joining`), join if not
-a member (at most 1 per pass and `join_per_day` per rolling 24 h by `joined_at`), load
-`history_days` of history newest first, mark it read for every reader, status `active`.
+`new`/`joining` -> a known `tg_id` is checked first (`GetChannels`; a member goes straight to
+history), else identify by invite (`CheckChatInvite`) or username (`ResolveUsername`, at most
+`resolve_per_pass` per pass), store `tg_id`/`access_hash`/`member` (status `joining`), join if not
+a member (at most `join_per_pass` per pass and `join_per_day` per rolling 24 h by `joined_at`),
+load the channel's `history_days` (else `state.history_days`) newest first, down to
+`last_collected_id` if posts were collected before; a channel without them is marked read for
+every reader; status `active`.
 Failures -> one of the fixed texts of concept «Записи в Telegram», status `error`; a pending
-join request keeps `joining` and is not re-sent. `archived` -> `LeaveChannel` while still a member.
+join request keeps `joining` and is not re-sent. `archived` -> `LeaveChannel` while `member`.
+`JoinFloodStop` (join-area flood) -> the channel waits in the queue without an error, leaves wait
+for the next pass; members already joined are still loaded.
 Invite hashes never reach logs, errors or exceptions: only fixed texts and class names do.
 """
 
@@ -14,6 +19,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from psycopg.rows import namedtuple_row
 from psycopg_pool import AsyncConnectionPool
 from telethon.errors import (
     ChannelInvalidError,
@@ -53,7 +59,7 @@ from app.collector.store import (
     update_username,
     upsert_posts,
 )
-from app.collector.tg import FloodStop, Tg
+from app.collector.tg import FloodStop, JoinFloodStop, Tg
 from app.common.state import get_state
 from app.common.targets import invite_hash
 
@@ -77,15 +83,17 @@ TEXTS = {
 }
 
 PENDING = """
-SELECT id, username, invite, tg_id, access_hash, error, COALESCE(username, title, '#' || id)
+SELECT id, username, invite, tg_id, access_hash, error, member, last_collected_id,
+  COALESCE(history_days, %s) AS days, COALESCE(username, title, '#' || id) AS name
 FROM channels WHERE status IN ('new', 'joining') ORDER BY id
 """
 ARCHIVED = """
 SELECT id, tg_id, access_hash, COALESCE(username, title, '#' || id)
-FROM channels WHERE status = 'archived' AND tg_id IS NOT NULL ORDER BY id
+FROM channels WHERE status = 'archived' AND member AND tg_id IS NOT NULL ORDER BY id
 """
+LEFT = "UPDATE channels SET member = false, error = NULL WHERE id = %s"
 IDENTIFIED = """
-UPDATE channels SET tg_id = %s, access_hash = %s, title = %s, status = 'joining',
+UPDATE channels SET tg_id = %s, access_hash = %s, title = %s, member = %s, status = 'joining',
   joined_at = COALESCE(%s, joined_at)
 WHERE id = %s
 """
@@ -126,19 +134,31 @@ def _input(chat: Any) -> InputChannel:
 
 
 class Joiner:
-    """One pass over `new`/`joining` channels; holds the join budget of this pass."""
+    """One pass over `new`/`joining` channels; holds the join and resolve budgets of this pass."""
 
-    def __init__(self, tg: Tg, pool: AsyncConnectionPool, now: datetime, budget: int) -> None:
+    def __init__(
+        self, tg: Tg, pool: AsyncConnectionPool, now: datetime, budget: int, resolves: int
+    ) -> None:
         self.tg = tg
         self.pool = pool
         self.now = now
-        self.budget = budget  # 1 per pass, 0 if `join_per_day` is used up
+        self.budget = budget  # min(join_per_pass, join_per_day left in the rolling 24 h)
+        self.resolves = resolves  # resolve_per_pass
 
-    async def _save(self, channel_id: int, chat: Channel, joined: bool = False) -> None:
+    async def _save(
+        self, channel_id: int, chat: Channel, member: bool, joined: bool = False
+    ) -> None:
         async with self.pool.connection() as conn:
             await conn.execute(
                 IDENTIFIED,
-                (chat.id, chat.access_hash, chat.title, self.now if joined else None, channel_id),
+                (
+                    chat.id,
+                    chat.access_hash,
+                    chat.title,
+                    member,
+                    self.now if joined else None,
+                    channel_id,
+                ),
             )
             await update_username(conn, channel_id, chat.username)
 
@@ -149,40 +169,66 @@ class Joiner:
         self.budget -= 1
         return True
 
-    async def enter(self, row: tuple) -> Channel | None:
-        """The channel once the account is a member; None = wait (join limit, pending request)."""
-        channel_id, username, invite, tg_id, access_hash, error, name = row
-        if invite:
-            hash_ = invite_hash(invite)
+    async def _known(self, row: Any) -> Channel | None:
+        """The stored channel by `tg_id` (no lookup by name); None = forbidden or private."""
+        req = GetChannelsRequest([InputChannel(row.tg_id, row.access_hash or 0)])
+        try:
+            chat = _channel((await self.tg.call(req)).chats)
+        except (ChannelPrivateError, NotAChannel):  # NotAChannel = `ChannelForbidden`
+            return None
+        await self._save(row.id, chat, member=not chat.left)
+        return chat
+
+    async def enter(self, row: Any) -> Channel | None:
+        """The channel once the account is a member; None = wait (limits, pending request).
+
+        A known `tg_id` is checked first (A10): a member is never sent to a stored invite."""
+        known = None
+        if row.tg_id:
+            known = await self._known(row)
+            if known is not None and not known.left:
+                return known
+            if known is None and not row.invite:
+                raise NotAChannel
+        if row.invite:
+            hash_ = invite_hash(row.invite)
             res = await self.tg.call(CheckChatInviteRequest(hash=hash_))
             if isinstance(res, ChatInviteAlready):
-                await self._save(channel_id, _channel([res.chat]))
+                await self._save(row.id, _channel([res.chat]), member=True)
                 return res.chat
             if isinstance(res, ChatInvitePeek):
-                await self._save(channel_id, _channel([res.chat]))
-            elif getattr(res, "request_needed", False) and error == REQUESTED:
+                await self._save(row.id, _channel([res.chat]), member=False)
+            elif getattr(res, "request_needed", False) and row.error == REQUESTED:
                 return None  # request already sent; CheckChatInvite shows when it is approved
-            if not self._take(name):
+            if not self._take(row.name):
                 return None
             chat = _channel((await self.tg.call(ImportChatInviteRequest(hash=hash_))).chats)
         else:
-            if tg_id:  # known: no new lookup by name (strictly limited by Telegram)
-                req = GetChannelsRequest([InputChannel(tg_id, access_hash or 0)])
-            else:
-                req = ResolveUsernameRequest(username.lstrip("@"))
-            chat = _channel((await self.tg.call(req)).chats)
-            await self._save(channel_id, chat)
-            if not chat.left:
-                return chat
-            if not self._take(name):
+            chat = known
+            if chat is None:  # first lookup by name (strictly limited by Telegram)
+                if self.resolves <= 0:
+                    log.info("channel %s waits: resolve limit reached", row.name)
+                    return None
+                self.resolves -= 1
+                req = ResolveUsernameRequest(row.username.lstrip("@"))
+                chat = _channel((await self.tg.call(req)).chats)
+                await self._save(row.id, chat, member=not chat.left)
+                if not chat.left:
+                    return chat
+            if not self._take(row.name):
                 return None
             await self.tg.call(JoinChannelRequest(_input(chat)))
-        await self._save(channel_id, chat, joined=True)
-        log.info("joined channel %s", name)
+        await self._save(row.id, chat, member=True, joined=True)
+        log.info("joined channel %s", row.name)
         return chat
 
-    async def history(self, channel_id: int, chat: Channel, days: int, batch: int) -> None:
-        """Posts of the last `days`, newest first in batches; then read up to the newest, active."""
+    async def history(
+        self, channel_id: int, chat: Channel, days: int, batch: int, last: int = 0
+    ) -> None:
+        """Posts of the last `days` above `last`, newest first in batches; then active.
+
+        A new channel (`last` 0) is read up to the newest for every reader; a channel with
+        collected posts (back after `resume` or `left`, A9) keeps its read marks."""
         peer = InputPeerChannel(chat.id, chat.access_hash or 0)
         since = self.now - timedelta(days=days)
         newest = offset = 0
@@ -195,7 +241,7 @@ class Joiner:
                     add_offset=0,
                     limit=batch,
                     max_id=0,
-                    min_id=0,
+                    min_id=last,
                     hash=0,
                 )
             )
@@ -212,33 +258,31 @@ class Joiner:
                 break
         async with self.pool.connection() as conn:  # one transaction
             await advance_collected(conn, channel_id, newest)
-            await conn.execute(READ_ALL, {"ch": channel_id, "last": newest})
+            if not last:
+                await conn.execute(READ_ALL, {"ch": channel_id, "last": newest})
             await conn.execute(ACTIVATE, (channel_id,))
 
 
 async def leave_archived(tg: Tg, pool: AsyncConnectionPool) -> dict[str, str]:
-    """`LeaveChannel` for every archived channel the account is still in; errors by channel."""
+    """`LeaveChannel` for every archived channel still marked `member`; errors by channel.
+
+    No membership lookup (N2): one leave per channel, success -> `member = false`; a failed one
+    keeps `member` and gets its text, the others still leave.
+    """
     async with pool.connection() as conn:
         rows = await (await conn.execute(ARCHIVED)).fetchall()
-    if not rows:
-        return {}
     errors: dict[str, str] = {}
-    try:
-        res = await tg.call(GetChannelsRequest([InputChannel(r[1], r[2] or 0) for r in rows]))
-        members = {c.id for c in res.chats if isinstance(c, Channel) and not c.left}
-    except FloodStop:
-        raise
-    except Exception as e:
-        log.warning("archived channels check failed (%s)", type(e).__name__)
-        return {r[3]: error_text(e) for r in rows}
     for channel_id, tg_id, access_hash, name in rows:
-        if tg_id not in members:
-            continue
         try:
             await tg.call(LeaveChannelRequest(InputChannel(tg_id, access_hash or 0)))
+            async with pool.connection() as conn:
+                await conn.execute(LEFT, (channel_id,))
             log.info("left archived channel %s", name)
         except FloodStop:
             raise
+        except JoinFloodStop as e:
+            log.info("leaving archived channels waits: joins paused until %s", e.until.isoformat())
+            break
         except Exception as e:
             errors[name] = error_text(e)
             async with pool.connection() as conn:
@@ -254,21 +298,26 @@ async def process(
     errors = await leave_archived(tg, pool)
     at = now()
     async with pool.connection() as conn:
-        rows = await (await conn.execute(PENDING)).fetchall()
-        days = await get_state(conn, "history_days")
+        days = await get_state(conn, "history_days")  # default depth
+        cur = conn.cursor(row_factory=namedtuple_row)
+        rows = await (await cur.execute(PENDING, (days,))).fetchall()
         batch = await get_state(conn, "batch_size")
+        per_pass = await get_state(conn, "join_per_pass")
         per_day = await get_state(conn, "join_per_day")
+        resolves = await get_state(conn, "resolve_per_pass")
         joined = (await (await conn.execute(JOINED_24H, (at - timedelta(hours=24),))).fetchone())[0]
-    joiner = Joiner(tg, pool, at, 1 if joined < per_day else 0)
+    joiner = Joiner(tg, pool, at, min(per_pass, max(per_day - joined, 0)), resolves)
     for row in rows:
-        channel_id, name = row[0], row[6]
+        channel_id, name = row.id, row.name
         try:
             chat = await joiner.enter(row)
             if chat is not None:
-                await joiner.history(channel_id, chat, days, batch)
+                await joiner.history(channel_id, chat, row.days, batch, row.last_collected_id)
                 log.info("channel %s active", name)
         except FloodStop:
             raise
+        except JoinFloodStop as e:
+            log.info("channel %s waits: joins paused until %s", name, e.until.isoformat())
         except Exception as e:
             text = error_text(e)
             status = "joining" if text == REQUESTED else "error"

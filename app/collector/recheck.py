@@ -5,19 +5,37 @@ not deleted posts of the last `recheck_days` are asked by id, `batch_size` per r
 (`channels.GetMessagesRequest`): a changed text is overwritten (no versions kept) with
 `edited_at` and a fresh `is_ad`; a missing post gets `deleted_at` (its text stays); `views`,
 `forwards`, `views_updated_at` are refreshed. Each batch is one transaction.
+Before it, `check_channels` (A7): username, title and membership of `active`/`paused` channels.
 """
 
+import logging
 from datetime import UTC, datetime, timedelta
 
 from psycopg import AsyncConnection
 from psycopg_pool import AsyncConnectionPool
-from telethon.tl.functions.channels import GetMessagesRequest
-from telethon.tl.types import InputChannel, InputMessageID, Message
+from telethon.tl.functions.channels import GetChannelsRequest, GetMessagesRequest
+from telethon.tl.types import Channel, ChannelForbidden, InputChannel, InputMessageID, Message
 
 from app.collector.ads import is_ad
+from app.collector.joins import CLOSED
 from app.collector.normalize import normalize
-from app.collector.tg import Tg
+from app.collector.store import update_username
+from app.collector.tg import FloodStop, Tg
 from app.common.state import get_state, set_state
+
+log = logging.getLogger(__name__)
+
+CHECKED = """
+SELECT id, tg_id, access_hash, COALESCE(username, title, '#' || id)
+FROM channels WHERE tg_id IS NOT NULL AND status IN ('active', 'paused') ORDER BY id
+"""
+# `left`: an active channel goes back to the join queue; a paused one keeps its status.
+SEEN = """
+UPDATE channels SET title = %(title)s, member = NOT %(left)s,
+  status = CASE WHEN %(left)s AND status = 'active' THEN 'joining' ELSE status END
+WHERE id = %(id)s
+"""
+FORBIDDEN = "UPDATE channels SET member = false, status = 'error', error = %s WHERE id = %s"
 
 RECENT = """
 SELECT msg_id FROM posts
@@ -54,6 +72,45 @@ async def since(conn: AsyncConnection, now: datetime) -> datetime | None:
 async def done(conn: AsyncConnection, at: datetime) -> None:
     """`state.last_recheck_at` = `at` (ISO 8601 UTC)."""
     await set_state(conn, "last_recheck_at", at.astimezone(UTC).isoformat())
+
+
+async def check_channels(tg: Tg, pool: AsyncConnectionPool, batch: int) -> dict[str, str]:
+    """`GetChannelsRequest` for `active`/`paused` channels, `batch` per request (A7).
+
+    `Channel` -> username (old one kept), title, `member` = not `left`; `left` moves an
+    `active` channel to `joining`. `ChannelForbidden` -> `member` false, status `error` CLOSED.
+    Channels missing from the answer are left as they are. Returns errors for `last_pass`:
+    CLOSED by channel, a failed batch's class name under "channels check".
+    """
+    async with pool.connection() as conn:
+        rows = await (await conn.execute(CHECKED)).fetchall()
+    errors: dict[str, str] = {}
+    for i in range(0, len(rows), batch):
+        chunk = rows[i : i + batch]
+        try:
+            res = await tg.call(GetChannelsRequest([InputChannel(r[1], r[2] or 0) for r in chunk]))
+        except FloodStop:
+            raise
+        except Exception as e:
+            errors["channels check"] = type(e).__name__
+            log.warning("channels check failed (%s)", errors["channels check"])
+            continue
+        chats = {c.id: c for c in res.chats if isinstance(c, Channel | ChannelForbidden)}
+        async with pool.connection() as conn:  # one transaction per batch
+            for channel_id, tg_id, _, name in chunk:
+                chat = chats.get(tg_id)
+                if isinstance(chat, Channel):
+                    left = bool(chat.left)
+                    params = {"title": chat.title, "left": left, "id": channel_id}
+                    await conn.execute(SEEN, params)
+                    await update_username(conn, channel_id, chat.username)
+                    if left:
+                        log.info("channel %s: account is not a member", name)
+                elif isinstance(chat, ChannelForbidden):
+                    await conn.execute(FORBIDDEN, (CLOSED, channel_id))
+                    errors[name] = CLOSED
+                    log.warning("channel %s: %s", name, CLOSED)
+    return errors
 
 
 async def recheck(

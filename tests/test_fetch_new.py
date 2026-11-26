@@ -11,6 +11,8 @@ from app.common.cursor import decode_cursor, encode_cursor
 from app.common.db import connect
 from app.common.state import set_state
 from app.mcp.tools.fetch_new import fetch_new, render
+from app.mcp.tools.posts import render_channel
+from app.mcp.tools.search import render as search
 from app.mcp.tools.status import render as status
 
 pytestmark = pytest.mark.anyio
@@ -141,7 +143,7 @@ async def test_every_post_once_over_pages(db):
         await post(db, cid, msg_id + 1, "Реклама в конце.", is_ad=True)
         tops[cid] = msg_id + 1
 
-    unread_line = (await status(db, NOW)).splitlines()[1]
+    unread_line = (await status(db, NOW)).splitlines()[2]
     assert unread_line.startswith(f"unread {len(expected)} posts in 4 channels")
 
     seen, cursor, pages = [], None, 0
@@ -252,6 +254,32 @@ async def test_group_and_channels_filters(db):
     assert refs == ["rates_y/1"] and fields["cursor"] == {rates: 1}
 
 
+async def test_paused_and_archived_left_out(db):
+    """A11: posts of `paused` and `archived` channels are not fetched, even by name;
+    `channel_posts` and `search` still show them."""
+    econ = await channel(db, "econ_x")
+    paused = await channel(db, "rates_y")
+    china = await channel(db, "china_w")
+    archived = await channel(db, "old_arch")
+    macro = await channel(db, "macro_z")
+    await db.execute("UPDATE channels SET status = 'paused' WHERE id = %s", (paused,))
+    await db.execute("UPDATE channels SET status = 'archived' WHERE id = %s", (archived,))
+    for cid in (econ, paused, china, archived, macro):
+        await post(db, cid, 1, "Ставка ЦБ.")
+
+    fields, refs = parse(await fetch(db))
+    assert refs == ["china_w/1", "econ_x/1", "macro_z/1"] and fields["left"] == 0
+    assert fields["cursor"] == {econ: 1, china: 1, macro: 1}
+    _, refs = parse(await fetch(db, channels=[f"#{econ}", f"#{china}"]))
+    assert refs == ["china_w/1", "econ_x/1"]
+    fields, refs = parse(await fetch(db, channels=[f"#{paused}", f"#{archived}"]))
+    assert refs == [] and fields["left"] == 0 and fields["cursor"] == {}
+
+    assert "[rates_y/1]" in await render_channel(db, NOW, "rates_y")
+    found = await search(db, NOW, "ставка")
+    assert "rates_y/1" in found and "old_arch/1" in found
+
+
 @pytest.mark.parametrize(
     ("args", "code"),
     [
@@ -332,7 +360,7 @@ async def test_page_snapshot(db_commit, snapshot):
     async with await connect(db_commit) as conn:
         ids = await fill(conn)
         out = await fetch(conn)
-        unread = (await status(conn, NOW)).splitlines()[1]
+        unread = (await status(conn, NOW)).splitlines()[2]
     snapshot("fetch_new_page", out + "\n")
     fields, refs = parse(out)
     assert refs == ["econ_x/21", "econ_x/22", "rates_y/32", "rates_y/33", "c/1234567/11"]

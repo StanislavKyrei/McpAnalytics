@@ -1,5 +1,7 @@
-channels 4: new 1, active 1, error 1, archived 1
-#1 econ_x · Экономист Х · active · Россия, Экономика · side ru_state · unread 1 · last post 2026-11-24
-#2 · new · Китай · side cn · unread 0
+channels 6: new 2, joining 1, active 1, error 1, archived 1
+#1 econ_x · Экономист Х · active · member · Россия, Экономика · side ru_state · unread 1 · last post 2026-11-24
+#2 · new · in queue 1 · join flood until 16:05 · Китай · side cn · unread 0
 #3 · Закрытый · error · unread 0 · error канал закрыт для аккаунта
 #4 old_y · archived · unread 0
+#5 · Ждём · joining · request pending · unread 0 · error заявка подана, ждём одобрения
+#6 later_z · new · in queue 2 · join flood until 16:05 · unread 0

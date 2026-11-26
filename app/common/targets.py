@@ -19,7 +19,8 @@ WHERE lower(username) = lower(%(username)s::text) OR invite = %(invite)s::text
 ORDER BY id LIMIT 1
 """
 ADD = """
-INSERT INTO channels (username, invite, side) VALUES (%(username)s, %(invite)s, %(side)s)
+INSERT INTO channels (username, invite, side, history_days)
+VALUES (%(username)s, %(invite)s, %(side)s, %(history_days)s)
 RETURNING id, COALESCE(username, title, '#' || id)
 """
 SET_SIDE = "UPDATE channels SET side = %s WHERE id = %s"
@@ -67,12 +68,22 @@ def parse(text: str) -> Target:
 
 
 async def add_target(
-    conn: AsyncConnection, target: Target, groups: list[str], side: str | None
+    conn: AsyncConnection,
+    target: Target,
+    groups: list[str],
+    side: str | None,
+    history_days: int | None = None,
 ) -> tuple[int, str, bool]:
     """(id, name, added): a channel known by `lower(username)` or invite hash, else a new row
-    with status `new`. A known one keeps its status and gets a non-empty `side`; `groups` are
-    added, never removed. The name is never the invite. No `NOTIFY`: the caller sends it."""
-    keys = {"username": target.username, "invite": target.invite, "side": side}
+    with status `new` and `history_days`. A known one keeps its status and `history_days` and
+    gets a non-empty `side`; `groups` are added, never removed. The name is never the invite.
+    No `NOTIFY`: the caller sends it."""
+    keys = {
+        "username": target.username,
+        "invite": target.invite,
+        "side": side,
+        "history_days": history_days,
+    }
     found = await (await conn.execute(FIND, keys)).fetchone()
     if found:
         channel_id, name = found

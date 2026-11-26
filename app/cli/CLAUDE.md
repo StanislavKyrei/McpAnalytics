@@ -36,5 +36,4 @@ Commands the author runs over SSH: an `ops/*.sh` script calls `docker compose ex
 - `run` takes `url` and `out` (guide also `stdin`, `err`) for tests; `main` reads `DATABASE_URL`. Tests use `db` for command functions, `db_commit` for `run`.
 
 ## Known issues
-- A7 CSV import of a renamed channel: «exists» or a second row
 - A22 `ops/` wrappers checked only by `bash -n`, never run live

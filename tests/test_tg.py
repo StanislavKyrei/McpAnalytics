@@ -1,4 +1,4 @@
-"""`app/collector/tg.py`: pauses, FloodWait retries, `flood_until`, request whitelist."""
+"""`app/collector/tg.py`: pauses, FloodWait retries, both flood marks, request whitelist."""
 
 import pkgutil
 import re
@@ -7,14 +7,16 @@ from pathlib import Path
 
 import pytest
 import telethon.tl.functions as functions
+from telethon.tl.functions.channels import JoinChannelRequest
+from telethon.tl.functions.contacts import ResolveUsernameRequest
 from telethon.tl.functions.messages import (
     GetHistoryRequest,
     ImportChatInviteRequest,
     SendMessageRequest,
 )
-from telethon.tl.types import InputPeerChannel, InputPeerEmpty
+from telethon.tl.types import InputChannel, InputPeerChannel, InputPeerEmpty
 
-from app.collector.tg import ALLOWED, WRITES, FloodStop, NotAllowed, Tg
+from app.collector.tg import ALLOWED, WRITES, FloodStop, JoinFloodStop, NotAllowed, Tg
 from app.common.db import make_pool
 from app.common.state import get_state, set_state
 from tests.fakes import FakeClient, FakeClock, message
@@ -58,9 +60,9 @@ async def make_tg(pool, client, clock, now: datetime = NOW) -> Tg:
     return await Tg.create(client, pool, sleep=clock.sleep, clock=clock, now=lambda: now)
 
 
-async def stored_until(pool) -> str | None:
+async def stored_until(pool, key: str = "flood_until") -> str | None:
     async with pool.connection() as conn:
-        return await get_state(conn, "flood_until")
+        return await get_state(conn, key)
 
 
 async def test_gap_between_starts(pool, client, clock):
@@ -111,14 +113,17 @@ async def test_long_flood_sets_flood_until(pool, client, clock):
     tg = await make_tg(pool, client, clock)
     client.floods = [31]
     with pytest.raises(FloodStop) as e:
-        await tg.call(ImportChatInviteRequest(hash="SECRETHASH"))
+        await tg.call(history())
     until = NOW + timedelta(seconds=36)
     assert e.value.until == until and clock.sleeps == []
-    assert "SECRETHASH" not in str(e.value) and e.value.__suppress_context__
+    assert e.value.__suppress_context__
     assert await stored_until(pool) == until.isoformat()
+    assert await stored_until(pool, "join_flood_until") is None
 
     with pytest.raises(FloodStop):  # same wrapper: no more calls
         await tg.call(history())
+    with pytest.raises(FloodStop):  # the join area too
+        await tg.call(ImportChatInviteRequest(hash="SECRETHASH"))
     with pytest.raises(FloodStop):  # next pass reads flood_until from state
         await (await make_tg(pool, client, clock)).call(history())
     assert len(client.calls) == 1
@@ -126,6 +131,39 @@ async def test_long_flood_sets_flood_until(pool, client, clock):
     later = await make_tg(pool, client, clock, now=until + timedelta(seconds=1))
     await later.call(history())
     assert len(client.calls) == 2
+
+
+async def test_long_join_flood_pauses_only_joins(pool, client, clock):
+    tg = await make_tg(pool, client, clock)
+    client.floods_by = {"JoinChannelRequest": [31]}
+    with pytest.raises(JoinFloodStop) as e:
+        await tg.call(JoinChannelRequest(InputChannel(1, 0)))
+    until = NOW + timedelta(seconds=36)
+    assert e.value.until == until and not isinstance(e.value, FloodStop)
+    assert await stored_until(pool, "join_flood_until") == until.isoformat()
+    assert await stored_until(pool) is None
+
+    joins = [
+        JoinChannelRequest(InputChannel(1, 0)),
+        ResolveUsernameRequest("econ"),
+        ImportChatInviteRequest(hash="SECRETHASH"),
+    ]
+    for wrapper in (tg, await make_tg(pool, client, clock)):  # this pass and the next one
+        for request in joins:
+            with pytest.raises(JoinFloodStop):
+                await wrapper.call(request)
+        await wrapper.call(history())  # reads go on
+    assert client.names == ["JoinChannelRequest", "GetHistoryRequest", "GetHistoryRequest"]
+
+    later = await make_tg(pool, client, clock, now=until + timedelta(seconds=1))
+    client.handlers["ResolveUsernameRequest"] = lambda r: "resolved"
+    client.floods_by = {"ResolveUsernameRequest": [10], "ImportChatInviteRequest": [31]}
+    assert await later.call(ResolveUsernameRequest("econ")) == "resolved"  # short one waited out
+    assert clock.sleeps[-1] == 15
+    with pytest.raises(JoinFloodStop) as e:
+        await later.call(ImportChatInviteRequest(hash="SECRETHASH"))
+    assert "SECRETHASH" not in str(e.value) and e.value.__suppress_context__
+    assert "SECRETHASH" not in str(await stored_until(pool, "join_flood_until"))
 
 
 async def test_not_allowed(pool, client, clock):

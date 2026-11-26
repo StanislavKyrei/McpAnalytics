@@ -1,8 +1,10 @@
 """The one door to Telegram: every request goes through `Tg.call`.
 
 Pauses `request_gap_s` between request starts, waits out short FloodWaits and turns long ones
-into `state.flood_until` + `FloodStop`. Only whitelisted request classes pass (root CLAUDE.md
-Hard rule 3). Requests are never logged or put in errors: they may carry invite hashes.
+into `state.flood_until` + `FloodStop`, or for the join area (`JOIN_AREA`: joins, invites, leaves,
+resolves) into `state.join_flood_until` + `JoinFloodStop`, so reads go on. Only whitelisted request
+classes pass (root CLAUDE.md Hard rule 3). Requests are never logged or put in errors: they may
+carry invite hashes.
 """
 
 import asyncio
@@ -39,6 +41,8 @@ WRITES = frozenset(
     }
 )
 ALLOWED = READS | WRITES
+# A long FloodWait here pauses only these requests (`join_flood_until`); reads go on.
+JOIN_AREA = WRITES | {"ResolveUsernameRequest"}
 
 
 class FloodStop(Exception):
@@ -47,6 +51,14 @@ class FloodStop(Exception):
     def __init__(self, until: datetime) -> None:
         self.until = until
         super().__init__(f"Telegram calls paused until {until.isoformat()}. Retry after it.")
+
+
+class JoinFloodStop(Exception):
+    """Join-area requests paused until `until` (UTC); reads go on. Not a `FloodStop`."""
+
+    def __init__(self, until: datetime) -> None:
+        self.until = until
+        super().__init__(f"Telegram joins paused until {until.isoformat()}. Retry after it.")
 
 
 class NotAllowed(Exception):
@@ -70,6 +82,7 @@ class Tg:
         flood_extra_s: float,
         flood_retries: int,
         flood_until: datetime | None = None,
+        join_flood_until: datetime | None = None,
         sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
         now: Callable[[], datetime] = _utcnow,
@@ -82,6 +95,7 @@ class Tg:
         self.flood_extra_s = flood_extra_s
         self.flood_retries = flood_retries
         self.flood_until = flood_until
+        self.join_flood_until = join_flood_until
         self._sleep = sleep
         self._clock = clock
         self._now = now
@@ -90,7 +104,7 @@ class Tg:
 
     @classmethod
     async def create(cls, client: Any, pool: AsyncConnectionPool, **kw: Any) -> "Tg":
-        """Read the limits and `flood_until` from `state`; they apply until the next `create`."""
+        """Read the limits and both flood marks from `state`; they apply until the next `create`."""
         async with pool.connection() as conn:
             values = {
                 key: await get_state(conn, key)
@@ -100,9 +114,10 @@ class Tg:
                     "flood_extra_s",
                     "flood_retries",
                     "flood_until",
+                    "join_flood_until",
                 )
             }
-        until = values["flood_until"]
+        until, join_until = values["flood_until"], values["join_flood_until"]
         return cls(
             client,
             pool,
@@ -111,6 +126,7 @@ class Tg:
             flood_extra_s=values["flood_extra_s"],
             flood_retries=values["flood_retries"],
             flood_until=datetime.fromisoformat(until) if until else None,
+            join_flood_until=datetime.fromisoformat(join_until) if join_until else None,
             **kw,
         )
 
@@ -119,17 +135,21 @@ class Tg:
         name = type(request).__name__
         if name not in ALLOWED:
             raise NotAllowed(f"{name} is not an allowed Telegram request. See app/collector/tg.py.")
+        join = name in JOIN_AREA
         async with self._lock:
             retries = 0
             while True:
                 if self.flood_until is not None and self._now() < self.flood_until:
                     raise FloodStop(self.flood_until)
+                join_until = self.join_flood_until
+                if join and join_until is not None and self._now() < join_until:
+                    raise JoinFloodStop(join_until)
                 await self._gap()
                 try:
                     return await self.client(request)
                 except (FloodWaitError, FloodPremiumWaitError) as e:
                     if e.seconds > self.flood_wait_max_s or retries >= self.flood_retries:
-                        raise await self._stop(e.seconds) from None
+                        raise await self._stop(e.seconds, join) from None
                     retries += 1
                     log.warning("FloodWait %s s on %s, retry %s", e.seconds, name, retries)
                     await self._sleep(e.seconds + self.flood_extra_s)
@@ -141,10 +161,13 @@ class Tg:
                 await self._sleep(wait)
         self._last_start = self._clock()
 
-    async def _stop(self, seconds: int) -> FloodStop:
-        """Store `flood_until` = now + wait + `flood_extra_s` (committed) and build the stop."""
-        self.flood_until = self._now() + timedelta(seconds=seconds + self.flood_extra_s)
+    async def _stop(self, seconds: int, join: bool) -> FloodStop | JoinFloodStop:
+        """Store the area's mark = now + wait + `flood_extra_s` (committed) and build the stop."""
+        until = self._now() + timedelta(seconds=seconds + self.flood_extra_s)
+        key = "join_flood_until" if join else "flood_until"
+        setattr(self, key, until)
         async with self.pool.connection() as conn:
-            await set_state(conn, "flood_until", self.flood_until.isoformat())
-        log.warning("FloodWait %s s: Telegram calls paused until %s", seconds, self.flood_until)
-        return FloodStop(self.flood_until)
+            await set_state(conn, key, until.isoformat())
+        area = "join" if join else "Telegram"
+        log.warning("FloodWait %s s: %s calls paused until %s", seconds, area, until)
+        return JoinFloodStop(until) if join else FloodStop(until)

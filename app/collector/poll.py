@@ -3,7 +3,8 @@
 A pass: skipped while `now < flood_until`; `joins.process` (archived left, new joined);
 `active` channels -> messages with id > `last_collected_id`, oldest first, in batches of
 `batch_size`, each batch upserted and `last_collected_id` moved in one transaction (a failure
-resumes from there next pass). Then, once per `recheck_hours`, `recheck` of recent posts. A
+resumes from there next pass). Then, once per `recheck_hours`, `recheck.check_channels`
+(username, title, membership) and `recheck` of recent posts of channels still active. A
 failing channel gets its error on the row and in `state.last_pass`; the pass goes on.
 `FloodStop` ends the pass (an unfinished recheck reruns next pass). Then `state.last_pass` and
 the healthcheck ping.
@@ -164,8 +165,11 @@ async def run_pass(
                 log.warning("channel %s failed: %s", row[4], errors[row[4]])
         if start is not None:
             began, changed = now(), 0
+            errors |= await recheck.check_channels(tg, pool, batch)
+            async with pool.connection() as conn:  # the check may have moved channels out
+                active = {r[0] for r in await (await conn.execute(ACTIVE)).fetchall()}
             for row in rows:
-                if row[0] in failed:
+                if row[0] in failed or row[0] not in active:
                     continue
                 try:
                     changed += await recheck.recheck(tg, pool, row, start, batch, now())

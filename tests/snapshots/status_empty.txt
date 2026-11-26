@@ -1,5 +1,6 @@
 now 2026-11-25 09:12 · last pass: never · flood: none · backup pulled: never, pull a dump (ops/pull-backup.sh)
-unread 0 posts in 0 channels (ads hidden: 0)
+joins: 0 queued · 0/15 in 24 h · join flood: none
+unread 0 posts in 0 channels (ads hidden: 0) · full ≈ 0k chars · brief ≈ 0k · headlines ≈ 0k
 errors: none · collector idle > 60 min: yes
 forecasts overdue 0
 memory: 0 topics need compaction · dossier 0/40 000

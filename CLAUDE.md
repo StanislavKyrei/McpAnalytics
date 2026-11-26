@@ -4,7 +4,7 @@
 One reader (maybe 1–2 more later). A VPS collects posts of ~30 Telegram channels (ru/en, all sides) into PostgreSQL; an MCP server exposes them and per-channel memory to Claude chat (web, Desktop, phone). All analysis happens in the chat on the reader's Claude subscription. Source of truth: `docs/spec/concept-v2.md`.
 
 ## Simplicity
-"The server collects, Claude thinks." No LLM, no model keys, no web admin, no queues, no schedulers on the server. New code only with a reason named in the report; deleting and simplifying beat adding; a fix task does not grow the code without need. Size on 26.11.2026: `app/` ~5 100 lines, `tests/` ~6 300 (A28).
+"The server collects, Claude thinks." No LLM, no model keys, no web admin, no queues, no schedulers on the server. New code only with a reason named in the report; deleting and simplifying beat adding; a fix task does not grow the code without need. Size on 26.11.2026: `app/` ~5 600 lines, `tests/` ~7 200 (A28).
 
 ## Stack
 Python 3.13, `uv` (pinned `uv.lock`). PostgreSQL 18 + `pg_trgm`, `psycopg` 3 (pool, async), plain SQL, own SQL-file migrations (`db/migrations/NNN_name.sql`). Telethon only in `app/collector/`. MCP: official Python SDK `mcp` 2.x (`MCPServer`), Streamable HTTP. Caddy 2 for HTTPS. Exact versions: `pyproject.toml` (packages, `requires-python`), `docker-compose.yml` (postgres, caddy images), `Dockerfile` (Python, uv); bumps are a separate task.
@@ -13,7 +13,7 @@ Python 3.13, `uv` (pinned `uv.lock`). PostgreSQL 18 + `pg_trgm`, `psycopg` 3 (po
 Each folder's `CLAUDE.md` holds its files, contracts, traps and known issues.
 - `app/common/` config, DB pool, migration runner, `state` defaults, target parser, ref/cursor/date helpers, error codes — `app/common/CLAUDE.md`
 - `app/collector/` Telethon wrapper, poll loop, joins, recheck, ads, dedup, healthcheck, login — `app/collector/CLAUDE.md`
-- `app/mcp/` `server.py` (instructions, tool registration), `calllog.py`, `formatters.py`, `memory_common.py`, `guide.md`, `tools/` (11 tools + diagnostic `echo` until P1 1.12, A27) — `app/mcp/CLAUDE.md`
+- `app/mcp/` `server.py` (instructions, tool registration), `calllog.py`, `formatters.py`, `parts.py` (plan of parts for `status`), `memory_common.py`, `guide.md`, `tools/` (11 tools + diagnostic `echo` until P1 1.12, A27) — `app/mcp/CLAUDE.md`
 - `app/cli/` Python side of `ops/*.sh`, run in the `mcp` container: `import_channels.py`, `memory.py`, `guide.py` — `app/cli/CLAUDE.md`
 - `db/migrations/` — `db/migrations/CLAUDE.md` · `ops/` server bash scripts — `ops/CLAUDE.md` · `tests/` — `tests/CLAUDE.md`
 - `docs/` — `docs/CLAUDE.md`: `spec/` concept (requirements) · `requests/` task requests · `tasks/` plans + `STATUS.md` · `architecture/README.md` topics · `RECIPES.md` multi-module checklists · `audit/` problem registry · `CHECKLIST.md` the author's manual steps
@@ -21,6 +21,7 @@ Each folder's `CLAUDE.md` holds its files, contracts, traps and known issues.
 
 ## Project state
 - P1 code (items 1–5) is written and tested; P1 stopped at 1.10 (server and first deploy, the author's step): `docs/tasks/STATUS.md`, plan `docs/tasks/P1-mvp.md`.
+- P3 (subscription queue, digest in parts; migration `004_subscription.sql`) is written on branch `task/P3-subscribe-parts`, plan `docs/tasks/P3-subscribe-parts.md`.
 - Nothing has run live: no deploy, no real Telegram, no claude.ai client, no `ops/*.sh` run; the registry marks what only a live check can confirm.
 - Known problems: `docs/audit/2026-11-26.md` (A1–A28, N1…), input of P3; folder `CLAUDE.md` «Known issues» cite its IDs.
 - Docs and code disagree → the code is right; a new mismatch → the next `N<k>` row in the registry.

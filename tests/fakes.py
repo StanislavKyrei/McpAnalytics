@@ -6,7 +6,14 @@ from types import SimpleNamespace
 from typing import Any
 
 from telethon.errors import FloodWaitError
-from telethon.tl.types import Channel, ChatPhotoEmpty, Message, MessageEmpty, PeerChannel
+from telethon.tl.types import (
+    Channel,
+    ChannelForbidden,
+    ChatPhotoEmpty,
+    Message,
+    MessageEmpty,
+    PeerChannel,
+)
 
 
 def message(channel_id: int, msg_id: int, text: str = "", **kw: Any) -> Message:
@@ -37,14 +44,19 @@ class FakeClient:
 
     - `messages`: channel id -> fixture messages; `GetHistoryRequest` and (channels)
       `GetMessagesRequest` answer from them.
+    - `channels`: tg_id -> `Channel` or `ChannelForbidden`; `GetChannelsRequest` answers the
+      asked ones found there in `.chats` (others are left out).
     - `floods`: FloodWait seconds raised by the next calls, one per call, in order.
+    - `floods_by`: request class name -> FloodWait seconds raised by its next calls, in order.
     - `handlers`: request class name -> function(request) -> response, for other requests.
     - `calls`: every request received, in order (also the flooded ones).
     """
 
     def __init__(self, messages: dict[int, list[Message]] | None = None) -> None:
         self.messages = messages or {}
+        self.channels: dict[int, Channel | ChannelForbidden] = {}
         self.floods: list[int] = []
+        self.floods_by: dict[str, list[int]] = {}
         self.handlers: dict[str, Callable[[Any], Any]] = {}
         self.calls: list[Any] = []
         self.flood_sleep_threshold = 60
@@ -58,12 +70,17 @@ class FakeClient:
         if self.floods:
             raise FloodWaitError(request, capture=self.floods.pop(0))
         name = type(request).__name__
+        if self.floods_by.get(name):
+            raise FloodWaitError(request, capture=self.floods_by[name].pop(0))
         if name in self.handlers:
             return self.handlers[name](request)
         if name == "GetHistoryRequest":
             return self._history(request)
         if name == "GetMessagesRequest":
             return self._by_id(request)
+        if name == "GetChannelsRequest":
+            have = [self.channels.get(c.channel_id) for c in request.id]
+            return SimpleNamespace(chats=[c for c in have if c is not None], users=[])
         raise NotImplementedError(f"FakeClient has no answer for {name}. Set handlers[{name!r}].")
 
     def _history(self, r: Any) -> SimpleNamespace:

@@ -4,12 +4,14 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from telethon.errors import FloodWaitError
+from telethon.tl.types import ChannelForbidden
 
+from app.collector.joins import CLOSED
 from app.collector.poll import run_pass
 from app.collector.tg import Tg
 from app.common.db import make_pool
 from app.common.state import get_state, set_state
-from tests.fakes import FakeClient, FakeClock, message
+from tests.fakes import FakeClient, FakeClock, message, tg_channel
 
 pytestmark = pytest.mark.anyio
 
@@ -34,12 +36,12 @@ async def set_states(pool, **values) -> None:
             await set_state(conn, key, value)
 
 
-async def channel(pool, username: str, tg_id: int) -> int:
+async def channel(pool, username: str, tg_id: int, status: str = "active") -> int:
     async with pool.connection() as conn:
         cur = await conn.execute(
-            "INSERT INTO channels (username, tg_id, access_hash, status)"
-            " VALUES (%s, %s, 7, 'active') RETURNING id",
-            (username, tg_id),
+            "INSERT INTO channels (username, tg_id, access_hash, status, member)"
+            " VALUES (%s, %s, 7, %s, true) RETURNING id",
+            (username, tg_id, status),
         )
         return (await cur.fetchone())[0]
 
@@ -127,11 +129,69 @@ async def test_due_by_recheck_hours(pool):
     await set_states(pool, last_recheck_at=(NOW - timedelta(hours=2)).isoformat())
     await a_pass(client, pool)
     assert asked(client) == []
+    assert "GetChannelsRequest" not in client.names  # channels are checked with the recheck
     await set_states(pool, recheck_hours=1)
     await a_pass(client, pool)
     assert asked(client) == [[1]]
+    assert client.names.count("GetChannelsRequest") == 1
     async with pool.connection() as conn:
         assert await get_state(conn, "last_recheck_at") == NOW.isoformat()
+
+
+async def test_channels_check_names_membership_and_forbidden(pool):
+    renamed = await channel(pool, "econ", 100)
+    left = await channel(pool, "gone", 200)
+    paused = await channel(pool, "rest", 300, "paused")
+    closed = await channel(pool, "closed", 400)
+    await channel(pool, "old", 500, "archived")
+    client = FakeClient({tg: [message(tg, 1, "news")] for tg in (100, 200, 400)})
+    await set_states(pool, batch_size=2)
+    await collected(pool, client)
+
+    client.channels = {
+        100: tg_channel(100, "econ_new", title="Economy"),
+        200: tg_channel(200, "gone", left=True),
+        300: tg_channel(300, "rest", left=True),
+        400: ChannelForbidden(id=400, access_hash=7, title="x"),
+        500: tg_channel(500, "old"),
+    }
+    await set_states(pool, last_recheck_at=DUE)
+    await a_pass(client, pool)
+
+    checks = [r for r in client.calls if type(r).__name__ == "GetChannelsRequest"]
+    # batch_size each; archived not asked
+    assert [[c.channel_id for c in r.id] for r in checks] == [[100, 200], [300, 400]]
+    assert asked(client) == [[1]]  # only the channel still active is rechecked
+    row = "SELECT username, old_usernames, title, member, status, error FROM channels WHERE id = %s"
+    renamed_row = ("econ_new", ["econ"], "Economy", True, "active", None)
+    assert await one(pool, row, (renamed,)) == renamed_row
+    assert await one(pool, row, (left,)) == ("gone", [], "Channel 200", False, "joining", None)
+    assert await one(pool, row, (paused,)) == ("rest", [], "Channel 300", False, "paused", None)
+    assert await one(pool, row, (closed,)) == ("closed", [], None, False, "error", CLOSED)
+    async with pool.connection() as conn:
+        assert (await get_state(conn, "last_pass"))["errors"] == {"closed": CLOSED}
+        assert await get_state(conn, "last_recheck_at") == NOW.isoformat()
+
+
+async def test_channels_check_failed_batch(pool):
+    ch = await channel(pool, "econ", 100)
+    client = FakeClient({100: [message(100, 1, "news")]})
+    await collected(pool, client)
+
+    def fail(request):
+        raise TimeoutError("secret detail")
+
+    client.handlers["GetChannelsRequest"] = fail
+    client.messages[100] = []
+    await set_states(pool, last_recheck_at=DUE)
+    await a_pass(client, pool)
+
+    assert asked(client) == [[1]]  # the recheck goes on
+    assert (await post(pool, ch, 1))[3] == NOW
+    async with pool.connection() as conn:
+        last = await get_state(conn, "last_pass")
+    assert last["errors"] == {"channels check": "TimeoutError"}
+    assert "secret" not in str(last)
 
 
 async def test_failing_channel_does_not_stop_recheck(pool):

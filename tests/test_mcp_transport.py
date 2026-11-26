@@ -65,10 +65,12 @@ async def test_tools_and_annotations(mcp_db):
         "target",
         "groups",
         "side",
+        "targets",
+        "history_days",
     }
     assert set(tools["echo"].input_schema["properties"]) == {"n"}
     assert set(tools["guide"].input_schema["properties"]) == {"section"}
-    assert tools["status"].input_schema.get("properties", {}) == {}
+    assert set(tools["status"].input_schema["properties"]) == {"mode", "max_parts"}
     assert set(tools["fetch_new"].input_schema["properties"]) == {
         "group",
         "channels",
@@ -188,11 +190,19 @@ def test_strip_texts():
         "head": "h",
         "kind": "card",
         "items": [{"ref": "econ_x/1", "statement": "s", "note": "n", "text": "t"}, "x"],
+        "target": "t.me/+HASH",
+        "targets": ["@econ_x", "https://t.me/+HASH", "t.me/joinchat/HASH", "#5", "bad link"],
     }
     assert strip_texts(args) == {
         "channel": "econ_x",
         "kind": "card",
         "items": [{"ref": "econ_x/1"}, "x"],
+        "target": "hidden",
+        "targets": ["@econ_x", "hidden", "hidden", "hidden", "hidden"],
+    }
+    assert strip_texts({"targets": None, "target": "econ_x"}) == {
+        "targets": None,
+        "target": "econ_x",
     }
 
 

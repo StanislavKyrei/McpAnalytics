@@ -31,7 +31,7 @@ Checklists for changes that cross several modules. Each point is a place that is
 
 ## 5. Channel status
 - `CHECK` on `channels.status` (from `db/migrations/001_init.sql`) via a new migration; `tests/test_schema.py` `test_channel_checks_and_username_unique`.
-- Collector transitions: `app/collector/joins.py` (`PENDING`, `IDENTIFIED`, `ACTIVATE`, `ARCHIVED`), `app/collector/poll.py` (`ACTIVE`, `_fail`), `app/collector/store.py` `set_channel_error`; `app/mcp/tools/channels.py` `MOVES`, `STATUSES`; `app/mcp/tools/status.py` output.
+- Collector transitions: `app/collector/joins.py` (`PENDING`, `IDENTIFIED`, `ACTIVATE`, `ARCHIVED`), `app/collector/poll.py` (`ACTIVE`, `_fail`), `app/collector/recheck.py` (`CHECKED`, `SEEN`, `FORBIDDEN`), `app/collector/store.py` `set_channel_error`; `app/mcp/tools/channels.py` `MOVES`, `_move`, `STATUSES`; `app/mcp/tools/status.py` output, `QUEUED` (join queue), `UNREAD` and `fetch_new.py` `FRESH` (statuses left out of the digest).
 - Transition list in `app/collector/CLAUDE.md` «Contracts», `docs/architecture/collector.md` and the concept «Коллектор».
 - Every `status = '…'` / `status IN (…)` / `status <> '…'` in `app/`: the new status lands in the right selections.
 

@@ -1,16 +1,21 @@
-"""`status` (`app/mcp/tools/status.py`): every line of the concept example, empty tables, limits."""
+"""`status` (`app/mcp/tools/status.py`): every line of the concept example, empty tables, limits,
+the volume estimate against `fetch_new`."""
 
+import re
 from datetime import UTC, date, datetime, timedelta
+from math import ceil
 
 import pytest
 
 from app.common.db import connect
 from app.common.state import set_state
-from app.mcp.tools.status import render
+from app.mcp.tools.fetch_new import render as fetch_new
+from app.mcp.tools.status import render, status, unread_channels
 
 pytestmark = pytest.mark.anyio
 
 NOW = datetime(2026, 11, 25, 5, 12, tzinfo=UTC)  # 09:12 in Tbilisi
+PAGE = re.compile(r"· ([\d ]+) chars · left (\d+) · cursor=(\S+)")
 
 
 async def one(conn, query: str, params: tuple = ()):
@@ -74,6 +79,8 @@ async def fill(conn) -> None:
     await channel(conn, "closed_chan", status="error", error="инвайт истёк или неверен")
     await channel(conn, "old_arch", status="archived", error="канал закрыт для аккаунта")
     await channel(conn, "broken_z", error="TimeoutError")
+    await channel(conn, "queued_q", status="new")  # join queue: 1
+    await conn.execute("UPDATE channels SET joined_at = now() WHERE id = ANY(%s)", ([econ, rates],))
 
     await read_until(conn, econ, 100)
     await read_until(conn, china, 10)
@@ -122,6 +129,7 @@ async def fill(conn) -> None:
         },
     )
     await set_state(conn, "flood_until", (NOW + timedelta(minutes=30)).isoformat())
+    await set_state(conn, "join_flood_until", (NOW + timedelta(hours=5)).isoformat())
     await set_state(conn, "backup_pulled_at", (NOW - timedelta(days=5, hours=2)).isoformat())
 
 
@@ -154,17 +162,39 @@ async def test_backup_reminder_after_7_days(db, days, line):
 
 
 async def test_stale_pass_and_past_flood(db):
-    """A pass older than `pass_stale_min` (state) and a pass of another day; flood over."""
+    """A pass older than `pass_stale_min` (state) and a pass of another day; floods over."""
     await set_state(db, "pass_stale_min", 30)
     at = NOW - timedelta(hours=10)  # 11-24 23:12 in Tbilisi
     await set_state(db, "last_pass", {"at": at.isoformat(), "new_posts": 0, "errors": {}})
     await set_state(db, "flood_until", (NOW - timedelta(minutes=1)).isoformat())
+    await set_state(db, "join_flood_until", (NOW - timedelta(minutes=1)).isoformat())
     lines = (await render(db, NOW)).splitlines()
     assert "last pass 11-24 23:12 (ok, 0 new) · flood: none" in lines[0]
-    assert lines[2] == "errors: none · collector idle > 30 min: yes"
+    assert lines[1] == "joins: 0 queued · 0/15 in 24 h · join flood: none"
+    assert lines[3] == "errors: none · collector idle > 30 min: yes"
 
     await set_state(db, "pass_stale_min", 700)
-    assert (await render(db, NOW)).splitlines()[2].endswith("idle > 700 min: no")
+    assert (await render(db, NOW)).splitlines()[3].endswith("idle > 700 min: no")
+
+
+async def test_joins_line(db):
+    """Queue = `QUEUED` (no pending request, not a member); joins by `joined_at` in 24 h;
+    an active join flood of another local day; the limit from `state.join_per_day`."""
+    await set_state(db, "join_per_day", 4)
+    await set_state(db, "join_flood_until", (NOW + timedelta(hours=20)).isoformat())
+    await channel(db, "new_a", status="new")
+    await channel(db, "joining_b", status="joining")
+    await channel(db, "pending_c", status="new", error="заявка подана, ждём одобрения")
+    await channel(db, "paused_d", status="paused")
+    joined = await channel(db, "joined_e")
+    old = await channel(db, "joined_f")
+    await db.execute("UPDATE channels SET joined_at = now() WHERE id = %s", (joined,))
+    await db.execute(
+        "UPDATE channels SET joined_at = now() - interval '25 hours' WHERE id = %s", (old,)
+    )
+    assert (await render(db, NOW)).splitlines()[1] == (
+        "joins: 2 queued · 1/4 in 24 h · join flood: until 11-26 05:12"
+    )
 
 
 async def test_limits_from_state(db):
@@ -196,9 +226,188 @@ async def test_duplicate_of_a_read_post_counts(db):
     rates = await channel(db, "rates_y")
     original = await post(db, econ, 5)
     await post(db, rates, 1, dup_of=original)
-    assert (await render(db, NOW)).splitlines()[1].startswith("unread 1 posts in 1 channels")
+    assert (await render(db, NOW)).splitlines()[2].startswith("unread 1 posts in 1 channels")
     await read_until(db, econ, 5)
-    assert (await render(db, NOW)).splitlines()[1] == (
-        "unread 1 posts in 1 channels (ads hidden: 0)"
+    assert (
+        (await render(db, NOW))
+        .splitlines()[2]
+        .startswith("unread 1 posts in 1 channels (ads hidden: 0) · full ≈ ")
     )
-    assert (await render(db, NOW)).splitlines()[2] == "  no group 1: rates_y 1"
+    assert (await render(db, NOW)).splitlines()[3] == "  no group 1: rates_y 1"
+
+
+async def test_paused_and_archived_not_counted(db):
+    """A11: unread posts and ads of `paused` and `archived` channels are not counted."""
+    econ = await channel(db, "econ_x", ["Экономика"])
+    paused = await channel(db, "rates_y", ["Экономика"], status="paused")
+    archived = await channel(db, "old_arch", status="archived")
+    await post(db, econ, 1)
+    for cid in (paused, archived):
+        await post(db, cid, 1)
+        await post(db, cid, 2, is_ad=True)
+    lines = (await render(db, NOW)).splitlines()
+    assert lines[2].startswith("unread 1 posts in 1 channels (ads hidden: 0) · full ≈ ")
+    assert lines[3:5] == ["  Экономика 1: econ_x 1", "errors: none · collector idle > 60 min: yes"]
+
+
+def text(chars: int, seed: int = 0) -> str:
+    """Sentences of a few words, at least `chars` long."""
+    words = ["ставка", "инфляция", "бюджет", "рубль", "нефть", "экспорт", "решение", "банк"]
+    out, i = [], seed
+    while sum(len(w) + 1 for w in out) < chars:
+        out.append(words[i % len(words)] + ("." if i % 7 == 6 else ""))
+        i += 1
+    return " ".join(out).capitalize() + "."
+
+
+async def fetched_chars(conn, mode: str) -> int:
+    """`chars` of all `fetch_new` pages of `mode` summed (header lines not counted)."""
+    total, cursor = 0, None
+    while True:
+        head = (await fetch_new(conn, NOW, mode=mode, cursor=cursor)).split("\n")[0]
+        m = PAGE.search(head)
+        total += int(m[1].replace(" ", ""))
+        if m[2] == "0":
+            return total
+        cursor = m[3]
+
+
+async def test_volume_matches_fetch_new(db):
+    """The `full` and `brief` estimates are within 10 % of the chars of all `fetch_new` pages:
+    albums, long and short posts, ads, a hidden and a shown duplicate, card heads, a channel
+    over `page_per_channel`; a paused channel is left out."""
+    names = ["econ_x", "rates_y", "china_w", "macro_long_name", "news_z", "war_v", "tech_t"]
+    groups = [["Экономика"], ["Экономика", "Китай"], ["Китай"], [], ["Россия"], ["Россия"], []]
+    cids = [await channel(db, n, g) for n, g in zip(names, groups, strict=True)]
+    paused = await channel(db, "paused_p", ["Экономика"], status="paused")
+    await post(db, paused, 1, text=text(2000))
+    for i, cid in enumerate(cids[:4]):  # card heads of 2..5 lines
+        head = "\n".join(text(120, i + k) for k in range(i + 2))
+        await db.execute(
+            "INSERT INTO cards (channel_id, text, head, version) VALUES (%s, 'Карточка.', %s, 3)",
+            (cid, head),
+        )
+    sizes = [40, 90, 200, 350, 700, 1100, 1500, 2600, 4000]
+    econ_posts = []
+    for i, cid in enumerate(cids):
+        msg_id = 0
+        for k in range(22 if i == 0 else 3 + 2 * i):  # econ_x: more than page_per_channel
+            msg_id += 1
+            album = cid * 100 + k if k % 4 == 1 else None
+            body = text(sizes[(i * 5 + k * 3) % len(sizes)], k)
+            pid = await post(
+                db,
+                cid,
+                msg_id,
+                text=body,
+                views=1000 * (k + 1),
+                media_kind="photo",
+                grouped_id=album,
+            )
+            econ_posts += [pid] if i == 0 else []
+            if album:  # two more parts, one with a caption
+                await post(db, cid, msg_id + 1, text=text(150, k), grouped_id=album)
+                await post(db, cid, msg_id + 2, grouped_id=album, media_kind="video")
+                msg_id += 2
+            if k % 5 == 2:
+                msg_id += 1
+                await post(db, cid, msg_id, text=text(500), is_ad=True)
+            if k % 6 == 3 and i > 0:  # hidden: its econ_x original is unread
+                msg_id += 1
+                await post(db, cid, msg_id, text=text(300, k), dup_of=econ_posts[k])
+    # A duplicate of a read original is shown: `repost of … (already read)`.
+    origin = await channel(db, "origin_o")
+    await read_until(db, origin, 5)
+    original = await post(db, origin, 5, text=text(400))
+    await post(db, cids[5], 1000, text=text(400) + " Комментарий.", dup_of=original)
+
+    rows = await unread_channels(db)
+    assert paused not in [r.id for r in rows]
+    for mode in ("full", "brief"):
+        estimate = sum(r.chars[mode] for r in rows)
+        fetched = await fetched_chars(db, mode)
+        assert abs(estimate - fetched) <= fetched * 0.1, (mode, estimate, fetched)
+    volume = [ceil(sum(r.chars[m] for r in rows) / 1000) for m in ("full", "brief", "headlines")]
+    assert (
+        (await render(db, NOW))
+        .splitlines()[2]
+        .endswith("full ≈ {}k chars · brief ≈ {}k · headlines ≈ {}k".format(*volume))
+    )
+
+
+async def fill_plan(conn) -> dict[str, int]:
+    """Plan fixture with `part_chars` 5000: `full` needs 3 parts, Россия splits in two, the
+    rest fits one part; a paused and an archived channel with long posts stay out."""
+    await set_state(conn, "part_chars", 5000)
+    groups = {
+        "econ_x": ["Экономика"],
+        "rates_y": ["Экономика", "Китай"],  # first group by name: Китай
+        "china_w": ["Китай"],
+        "news_z": ["Россия"],
+        "war_v": ["Россия"],
+        "tech_t": [],
+    }
+    ids = {name: await channel(conn, name, grp) for name, grp in groups.items()}
+    ids["paused_p"] = await channel(conn, "paused_p", ["Экономика"], status="paused")
+    ids["old_arch"] = await channel(conn, "old_arch", ["Россия"], status="archived")
+    sizes = {
+        "econ_x": [2000, 200],
+        "rates_y": [2000],
+        "china_w": [2000],
+        "news_z": [2000, 2000, 2000],
+        "war_v": [2000, 2000],
+        "tech_t": [100],
+        "paused_p": [2000] * 3,
+        "old_arch": [2000] * 3,
+    }
+    for name, chars in sizes.items():
+        for msg_id, size in enumerate(chars, 1):
+            await post(conn, ids[name], msg_id, text=text(size, msg_id))
+    return ids
+
+
+async def test_plan_snapshot(db_commit, snapshot):
+    """A fresh database: channel ids in the plan are stable."""
+    async with await connect(db_commit) as conn:
+        await fill_plan(conn)
+        out = await render(conn, NOW)
+    snapshot("status_plan", out + "\n")
+
+
+async def test_plan_max_parts_and_modes(db):
+    """`parts_max` is the default limit; `max_parts` turns «does not fit» into the plan; a mode
+    that fits one part has no plan line; paused and archived channels are not planned."""
+    ids = await fill_plan(db)
+    await set_state(db, "parts_max", 2)
+    lines = (await render(db, NOW)).splitlines()
+    assert lines[7] == (
+        "plan full: does not fit 2 parts: full 3 parts · brief 1 part · headlines 1 part"
+    )
+    assert lines[8].startswith("errors: ")
+    out = await render(db, NOW, max_parts=3)
+    assert "plan full: 3 parts of ≤ 5k chars" in out.splitlines()
+    assert f"#{ids['paused_p']}" not in out and f"#{ids['old_arch']}" not in out
+    assert "plan" not in await render(db, NOW, mode="brief", max_parts=1)
+    await set_state(db, "part_chars", 1000)
+    brief = (await render(db, NOW, mode="brief", max_parts=5)).splitlines()
+    assert brief[7].startswith("plan brief: ") and "does not fit" not in brief[7]
+
+
+async def test_no_plan_for_one_part(db):
+    """Everything in one part (the default `part_chars`) or nothing unread → no plan line."""
+    assert not any(line.startswith("plan ") for line in (await render(db, NOW)).splitlines())
+    await fill_plan(db)
+    await set_state(db, "part_chars", 90000)
+    assert not any(line.startswith("plan ") for line in (await render(db, NOW)).splitlines())
+
+
+@pytest.mark.parametrize(
+    ("args", "what"),
+    [
+        ({"mode": "short"}, "mode=short is unknown"),
+        ({"max_parts": 0}, "max_parts=0 is below 1"),
+    ],
+)
+async def test_bad_args(db, args, what):
+    out = await status(db, **args)
+    assert out.startswith(f"ERROR bad_args: {what}. ") and "\n" not in out

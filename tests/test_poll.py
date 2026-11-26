@@ -3,6 +3,7 @@
 import logging
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import anyio
 import pytest
@@ -15,7 +16,7 @@ from app.collector.tg import Tg
 from app.common.config import Config
 from app.common.db import connect, make_pool
 from app.common.state import get_state, set_state
-from tests.fakes import FakeClient, FakeClock, message
+from tests.fakes import FakeClient, FakeClock, message, tg_channel
 
 pytestmark = pytest.mark.anyio
 
@@ -206,6 +207,23 @@ async def test_long_flood_stops_pass(pool):
         assert await get_state(conn, "flood_until") is not None
         assert (await get_state(conn, "last_pass"))["errors"] == {}
     assert pings.count == 1
+
+
+async def test_long_join_flood_keeps_polling(pool):
+    active = await channel(pool, "econ", 100)
+    await channel(pool, "newbie", 300, status="new")
+    client = FakeClient({100: posts(100, [1])})
+    client.handlers["GetChannelsRequest"] = lambda r: SimpleNamespace(
+        chats=[tg_channel(300, "newbie", left=True)]
+    )
+    client.floods_by = {"JoinChannelRequest": [3600]}
+    assert await a_pass(client, pool) is True
+    assert client.names == ["GetChannelsRequest", "JoinChannelRequest", "GetHistoryRequest"]
+    assert await collected(pool, active) == (1, "active", None, 1)
+    async with pool.connection() as conn:
+        assert await get_state(conn, "join_flood_until") is not None
+        assert await get_state(conn, "flood_until") is None
+        assert (await get_state(conn, "last_pass"))["errors"] == {}
 
 
 async def test_notify_wakes_the_loop(pool, db_commit):

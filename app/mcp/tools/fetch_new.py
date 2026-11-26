@@ -9,13 +9,13 @@
       also: rates_y/881, macro_z/90
     [econ_x/4515] 11-24 18:40 · views 7k ~x1.0 · repost of china_w/7701 (already read)
 
-Unread (reader 1) = `msg_id > max(read_until_id, cursor[channel])`, not deleted, not an ad,
-not a hidden duplicate (`DUP_HIDDEN`); an album (`grouped_id`) is one post (the count of
-`status`). Channels with more unread first (then by name), a channel's posts in msg_id
-(= time) order; at most `state.page_per_channel` posts per channel and `state.page_chars` per
-page. `left` = unread posts after this page. The cursor out = the cursor in + each channel's
-last msg_id given + the page number; a channel with nothing left gets its newest msg_id, so
-hidden ads and duplicates are covered.
+Unread (reader 1) = `msg_id > max(read_until_id, cursor[channel])` of a channel neither `paused`
+nor `archived`, not deleted, not an ad, not a hidden duplicate (`DUP_HIDDEN`); an album
+(`grouped_id`) is one post (the count of `status`). Channels with more unread first (then by
+name), a channel's posts in msg_id (= time) order; at most `state.page_per_channel` posts per
+channel and `state.page_chars` per page. `left` = unread posts after this page. The cursor
+out = the cursor in + each channel's last msg_id given + the page number; a channel with
+nothing left gets its newest msg_id, so hidden ads and duplicates are covered.
 """
 
 from collections import defaultdict
@@ -50,7 +50,8 @@ WITH marks AS (
   LEFT JOIN read_state r ON r.channel_id = c.id AND r.reader_id = %(reader)s
   LEFT JOIN unnest(%(ids)s::bigint[], %(marks)s::bigint[]) AS k(channel_id, mark)
          ON k.channel_id = c.id
-  WHERE %(only)s::bigint[] IS NULL OR c.id = ANY(%(only)s::bigint[])
+  WHERE c.status NOT IN ('paused', 'archived')
+    AND (%(only)s::bigint[] IS NULL OR c.id = ANY(%(only)s::bigint[]))
 ),
 fresh AS (
   SELECT p.id, p.dup_of, p.channel_id, p.msg_id, p.date, p.text, p.media_kind, p.views,

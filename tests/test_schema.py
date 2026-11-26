@@ -1,4 +1,4 @@
-"""Schema of `001_init.sql` (CHECKs, unique indexes, card_history trigger, tsv) and `state`."""
+"""Schema of `db/migrations/` (CHECKs, unique indexes, card_history trigger, tsv) and `state`."""
 
 import re
 from pathlib import Path
@@ -72,6 +72,16 @@ async def test_channel_checks_and_username_unique(db):
         db, psycopg.errors.UniqueViolation, "INSERT INTO channels (username) VALUES ('econ_x')"
     )
     await db.execute("INSERT INTO channels (username) VALUES (NULL), (NULL)")
+
+
+async def test_channel_history_days_check(db):
+    ch = await channel(db)
+    depth = "UPDATE channels SET history_days = %s WHERE id = %s"
+    for bad in (0, 366):
+        await fails(db, psycopg.errors.CheckViolation, depth, (bad, ch))
+    for good in (1, 365, None):
+        await db.execute(depth, (good, ch))
+    assert await one(db, "SELECT history_days FROM channels WHERE id = %s", (ch,)) == (None,)
 
 
 async def test_post_unique_and_tsv(db):
