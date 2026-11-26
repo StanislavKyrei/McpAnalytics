@@ -2,6 +2,7 @@
 
 import functools
 import inspect
+import re
 import time
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -16,6 +17,11 @@ TEXT_KEYS = frozenset({"text", "digest", "head", "statement", "note"})
 # `channels(target=..., targets=[...])` may hold invite links (secrets): each is stored only
 # if it is a username.
 HIDDEN = "hidden"
+# An invite link anywhere in a string argument (`channel`, `channels`, a query, ...): the hash
+# (group 1) is a secret and is stored as `<hidden>` (N14). Same link forms as `targets.LINK`.
+INVITE_RE = re.compile(
+    r"(?:https?://)?(?:www\.)?(?:t|telegram)\.me/(?:\+|joinchat/)([\w-]+)", re.IGNORECASE
+)
 
 Tool = Callable[..., Awaitable[str]]
 
@@ -29,19 +35,35 @@ def _username_only(value: Any) -> Any:
         return HIDDEN
 
 
+def _hide_invite(m: re.Match) -> str:
+    return m[0][: m.start(1) - m.start()] + "<hidden>"
+
+
+def _scrub(value: Any) -> Any:
+    """Invite hashes hidden in every string, recursively through lists and dicts."""
+    if isinstance(value, str):
+        return INVITE_RE.sub(_hide_invite, value)
+    if isinstance(value, list):
+        return [_scrub(v) for v in value]
+    if isinstance(value, dict):
+        return strip_texts(value)
+    return value
+
+
 def strip_texts(args: dict[str, Any]) -> dict[str, Any]:
-    """`args` without `TEXT_KEYS` (also inside the dicts of `items`); a `target` or an element
-    of `targets` that is not a username becomes `hidden`."""
+    """`args` without `TEXT_KEYS` (also in nested dicts, e.g. `items`); a `target` or an element
+    of `targets` that is not a username becomes `hidden`; in every other string an invite hash
+    becomes `<hidden>` (`t.me/+<hidden>`)."""
     out = {}
     for key, value in args.items():
         if key in TEXT_KEYS:
             continue
         if key == "target" or (key == "targets" and not isinstance(value, list)):
             value = _username_only(value)
-        if key == "targets" and isinstance(value, list):
+        elif key == "targets":
             value = [_username_only(v) for v in value]
-        if key == "items" and isinstance(value, list):
-            value = [strip_texts(i) if isinstance(i, dict) else i for i in value]
+        else:
+            value = _scrub(value)
         out[key] = value
     return out
 
@@ -60,7 +82,9 @@ def logged(tool: str) -> Callable[[Tool], Tool]:
 
     The wrapper takes a pool connection, runs `fn` in its transaction and adds a `tool_calls`
     row in the same commit; `ok` = the output does not start with `ERROR`. An exception rolls
-    the tool back, logs `ok=false` and propagates (the SDK hides its text from the client).
+    the tool back, logs `ok=false` and propagates: the SDK answers `isError` with only
+    "Error executing tool <name>", psycopg errors included (`tests/test_mcp_transport.py`
+    `test_exception_text_hidden`, `test_db_error_text_hidden`).
     """
 
     def wrap(fn: Tool) -> Tool:

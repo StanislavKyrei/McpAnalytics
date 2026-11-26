@@ -443,3 +443,18 @@ async def test_no_plan_for_one_part(db):
 async def test_bad_args(db, args, what):
     out = await status(db, **args)
     assert out.startswith(f"ERROR bad_args: {what}. ") and "\n" not in out
+
+
+@pytest.mark.parametrize("status", ["paused", "archived"])
+async def test_duplicate_of_unreadable_original_counts(db, status):
+    """N12: a duplicate of an unread original in a `paused` or `archived` channel is counted;
+    of an `active` original it stays hidden."""
+    gone = await channel(db, "old_arch", status=status)
+    econ = await channel(db, "econ_x")
+    rates = await channel(db, "rates_y")
+    await post(db, rates, 1, dup_of=await post(db, gone, 1))
+    await post(db, rates, 2, dup_of=await post(db, econ, 1))
+    assert [(r.name, r.posts) for r in await unread_channels(db)] == [
+        ("econ_x", 1),
+        ("rates_y", 1),
+    ]

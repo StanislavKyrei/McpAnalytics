@@ -6,6 +6,7 @@ import pytest
 from telethon.errors import FloodWaitError
 from telethon.tl.types import ChannelForbidden
 
+from app.collector import recheck
 from app.collector.joins import CLOSED
 from app.collector.poll import run_pass
 from app.collector.tg import Tg
@@ -191,6 +192,49 @@ async def test_channels_check_failed_batch(pool):
     async with pool.connection() as conn:
         last = await get_state(conn, "last_pass")
     assert last["errors"] == {"channels check": "TimeoutError"}
+    assert "secret" not in str(last)
+
+
+async def test_channels_check_username_clash(pool):
+    clash = await channel(pool, "econ", 100)
+    renamed = await channel(pool, "news", 200)
+    await channel(pool, "taken", 300, "archived")  # not checked; holds the username
+    client = FakeClient({tg: [message(tg, 1, "news")] for tg in (100, 200)})
+    await collected(pool, client)
+
+    client.channels = {100: tg_channel(100, "Taken"), 200: tg_channel(200, "news_new")}
+    await set_states(pool, last_recheck_at=DUE)
+    await a_pass(client, pool)
+
+    row = "SELECT username, title FROM channels WHERE id = %s"
+    assert await one(pool, row, (clash,)) == ("econ", None)  # its savepoint rolled back
+    assert await one(pool, row, (renamed,)) == ("news_new", "Channel 200")
+    assert asked(client) == [[1], [1]]  # the recheck goes on for both
+    async with pool.connection() as conn:
+        last = await get_state(conn, "last_pass")
+        assert await get_state(conn, "last_recheck_at") == NOW.isoformat()
+    assert last["at"] == NOW.isoformat()
+    assert last["errors"] == {"econ": "UniqueViolation"}
+
+
+async def test_recheck_failure_keeps_pass(pool, monkeypatch):
+    await channel(pool, "econ", 100)
+    client = FakeClient({100: [message(100, 1, "news")]})
+    await collected(pool, client)
+
+    async def broken(tg, pool, batch):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(recheck, "check_channels", broken)
+    await set_states(pool, last_recheck_at=DUE)
+    await a_pass(client, pool)
+
+    assert asked(client) == []
+    async with pool.connection() as conn:
+        last = await get_state(conn, "last_pass")
+        assert await get_state(conn, "last_recheck_at") == DUE  # due again next pass
+    assert last["at"] == NOW.isoformat()
+    assert last["errors"] == {"recheck": "RuntimeError"}
     assert "secret" not in str(last)
 
 

@@ -15,7 +15,7 @@ The only Telegram client (`python -m app.collector`, container `collector`): joi
 - `login.py` — `ops/login.sh`: `login` via Telethon `client.start()`, `SESSION` `/session/tg.session` mode 600.
 
 ## Contracts
-- Pass (`run_pass`): skipped while `flood_until` → session probe `GetUsersRequest(id=[InputUserSelf()])` (any failure but `FloodStop` → `write_last_pass(fatal=<ClassName>)`, no joins, collect, recheck or ping; return) → `joins.process` → `collect` per `active` row → if recheck is due: `check_channels`, then `recheck` (minus channels failed this pass or no longer `active`) → `write_last_pass` → ping. `FloodStop` (also on the probe) ends it early; `last_pass` (no `fatal`) and ping still follow. `JoinFloodStop` never leaves `joins.process`: joins wait, polling goes on.
+- Pass (`run_pass`): skipped while `flood_until` → session probe `GetUsersRequest(id=[InputUserSelf()])` (any failure but `FloodStop` → `write_last_pass(fatal=<ClassName>)`, no joins, collect, recheck or ping; return) → `joins.process` → `collect` per `active` row → if recheck is due: `check_channels`, then `recheck` (minus channels failed this pass or no longer `active`), then `done`; any other exception in this block but `FloodStop` → `errors["recheck"]` = class name, no `done` (due again) → `write_last_pass` → ping. `FloodStop` (also on the probe) ends it early; `last_pass` (no `fatal`) and ping still follow. `JoinFloodStop` never leaves `joins.process`: joins wait, polling goes on.
 - Membership: `channels.member` is written by `Joiner._save` (`IDENTIFIED`): true on `ChatInviteAlready`, `Channel.left == false` and after a join or import (with `joined_at`); false on `ChatInvitePeek` and `left`. By `leave_archived` (`LEFT`): false after a successful `LeaveChannelRequest` (one per `archived` member row, no lookup; a failed one keeps `member` and gets its text). Also by `check_channels` (`SEEN`, `FORBIDDEN`): not `left`; false on `ChannelForbidden`. Budgets per pass: joins `min(join_per_pass, max(join_per_day - JOINED_24H, 0))`, `ResolveUsernameRequest` ≤ `resolve_per_pass`; over budget → the row waits without an error.
 - Known `tg_id` → `GetChannelsRequest` first (`Joiner._known`), even with a stored invite (A10): a member goes to history, no invite check; `left`, `ChannelForbidden`, `ChannelPrivateError` → the invite path if an invite is stored, else `JoinChannelRequest` for a `left` `Channel`, else `CLOSED`. History of a channel with `last_collected_id > 0` (back after `resume` or `left`, A9) loads only ids above it (`min_id`) within the depth and skips `READ_ALL`: read marks stay.
 - Channel status in code (`CHECK` in `001_init.sql`):
@@ -40,7 +40,7 @@ The only Telegram client (`python -m app.collector`, container `collector`): joi
 - Run `tests/test_tg.py`, `test_poll.py`, `test_joins.py`, `test_store.py`, `test_recheck.py`, `test_ads_dedup.py`, `test_normalize.py` (also `login`), `test_collector_health.py`.
 
 ## Traps
-- Each `async with pool.connection()` block is one transaction committed at exit: a batch = `upsert_posts` + `advance_collected`; history ends with `advance_collected` + `READ_ALL` (only when `last_collected_id` was 0) + `ACTIVATE` in one. `store` functions never commit.
+- Each `async with pool.connection()` block is one transaction committed at exit: a batch = `upsert_posts` + `advance_collected`; history ends with `advance_collected` + `READ_ALL` (only when `last_collected_id` was 0) + `ACTIVATE` in one. `store` functions never commit. A DB error inside the block aborts the whole transaction: `check_channels` gives each channel its own savepoint (`conn.transaction()`), so a username clash (`channels_username_uq`) rolls back that row only and goes to `last_pass.errors[<channel>]` as the class name, the row unchanged (N11).
 - `tg.call` runs outside `pool.connection()` blocks; `Tg._stop` commits `flood_until` on its own connection.
 - Every `except Exception` around Telegram calls has `except FloodStop: raise` first; without it a flood becomes a channel error and the pass goes on. Around join-area calls also `except JoinFloodStop` before it, else a join flood becomes a channel error.
 - The guard test sees only `*Request` names: client methods (`get_messages`, `iter_messages`) would bypass `Tg` unnoticed; `login.py` `client.start()` is the one allowed exception.
@@ -55,5 +55,4 @@ The only Telegram client (`python -m app.collector`, container `collector`): joi
 - A6 `MERGE` reads all `posts`: no index on `dup_of`
 - A19 post text can make the collector join or leave
 - A21 poll text and hidden links lost; edits keep `dup_of`
-- N11 recheck DB error (username clash) aborts the pass
 - N16 leave of a closed archived channel retried every pass

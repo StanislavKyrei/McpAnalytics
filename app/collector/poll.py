@@ -8,7 +8,8 @@ healthcheck turns red); then `joins.process` (archived left, new joined);
 `batch_size`, each batch upserted and `last_collected_id` moved in one transaction (a failure
 resumes from there next pass). Then, once per `recheck_hours`, `recheck.check_channels`
 (username, title, membership) and `recheck` of recent posts of channels still active. A
-failing channel gets its error on the row and in `state.last_pass`; the pass goes on.
+failing channel gets its error on the row and in `state.last_pass`; the pass goes on. Any
+other recheck failure -> `last_pass.errors["recheck"]` = class name, the recheck stays due.
 `FloodStop` (also on the probe) ends the pass (an unfinished recheck reruns next pass). Then
 `state.last_pass` and the healthcheck ping.
 """
@@ -181,23 +182,29 @@ async def run_pass(
                 errors[row[4]] = await _fail(pool, row[0], e)
                 log.warning("channel %s failed: %s", row[4], errors[row[4]])
         if start is not None:
-            began, changed = now(), 0
-            errors |= await recheck.check_channels(tg, pool, batch)
-            async with pool.connection() as conn:  # the check may have moved channels out
-                active = {r[0] for r in await (await conn.execute(ACTIVE)).fetchall()}
-            for row in rows:
-                if row[0] in failed or row[0] not in active:
-                    continue
-                try:
-                    changed += await recheck.recheck(tg, pool, row, start, batch, now())
-                except FloodStop:
-                    raise
-                except Exception as e:
-                    errors[row[4]] = await _fail(pool, row[0], e)
-                    log.warning("channel %s recheck failed: %s", row[4], errors[row[4]])
-            async with pool.connection() as conn:
-                await recheck.done(conn, began)
-            log.info("recheck done: %d posts edited or deleted", changed)
+            try:
+                began, changed = now(), 0
+                errors |= await recheck.check_channels(tg, pool, batch)
+                async with pool.connection() as conn:  # the check may have moved channels out
+                    active = {r[0] for r in await (await conn.execute(ACTIVE)).fetchall()}
+                for row in rows:
+                    if row[0] in failed or row[0] not in active:
+                        continue
+                    try:
+                        changed += await recheck.recheck(tg, pool, row, start, batch, now())
+                    except FloodStop:
+                        raise
+                    except Exception as e:
+                        errors[row[4]] = await _fail(pool, row[0], e)
+                        log.warning("channel %s recheck failed: %s", row[4], errors[row[4]])
+                async with pool.connection() as conn:
+                    await recheck.done(conn, began)
+                log.info("recheck done: %d posts edited or deleted", changed)
+            except FloodStop:
+                raise
+            except Exception as e:  # not one channel's failure: the recheck stays due (N11)
+                errors["recheck"] = type(e).__name__
+                log.warning("recheck failed (%s)", errors["recheck"])
     except FloodStop as e:
         log.warning("pass stopped: Telegram calls paused until %s", e.until.isoformat())
     async with pool.connection() as conn:

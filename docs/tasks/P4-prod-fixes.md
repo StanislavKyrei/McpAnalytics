@@ -85,25 +85,25 @@
 ## Пункт 2. Надёжность и утечки
 Результат: конфликт username не роняет коллектор; репост не прячется за нечитаемым оригиналом; инвайт-ссылки не попадают в журнал; поведение ошибок инструментов проверено тестом. | Проверка пункта: полный набор и lint зелёные.
 
-- [ ] 2.1 N11: recheck — savepoint на канал и обёртка в `run_pass`
+- [x] 2.1 N11: recheck — savepoint на канал и обёртка в `run_pass`
   Файлы: `app/collector/recheck.py`, `poll.py`, `tests/test_recheck.py`, `test_poll.py` | Что сделать: падающий тест: два канала, у одного новый username занят третьей строкой (`channels_username_uq`) → проход завершён, `last_pass` записан, `errors[<канал>]` = `UniqueViolation`, второй канал обновлён. Затем в `check_channels` каждый канал пачки в `async with conn.transaction()`, ошибка БД → `errors[name]` = имя класса; в `run_pass` блок recheck (`if start is not None:`) в `try`: `except FloodStop: raise`, `except Exception` → `errors["recheck"]` = имя класса, лог, `recheck.done` не вызывается.
   Образец: `tests/test_recheck.py` `test_channels_check_failed_batch`, `test_failing_channel_does_not_stop_recheck` | Рецепт: нет
   Читать: `app/collector/recheck.py`, `poll.py` (`run_pass`), `app/collector/store.py` `update_username`, `tests/test_recheck.py`
   Готово, когда: тесты коллектора зелёные | Документация: `app/collector/CLAUDE.md` (Traps «one transaction per batch», Known issues −N11), `collector.md` «Recheck», реестр N11
 
-- [ ] 2.2 N12: `DUP_HIDDEN` только при читаемом канале оригинала
+- [x] 2.2 N12: `DUP_HIDDEN` только при читаемом канале оригинала
   Файлы: `app/mcp/tools/status.py`, `tests/test_fetch_new.py`, `test_status.py` | Что сделать: падающий тест: оригинал непрочитан в канале `archived` (и `paused`) → дубль показан в `fetch_new` (с `repost of …`) и посчитан в `status`; оригинал в `active` → скрыт, как раньше. Затем `DUP_HIDDEN` по «Общим решениям». Комментарий у `DUP_HIDDEN`.
   Образец: `tests/test_fetch_new.py` `test_duplicate_hidden_until_original_read`, `tests/test_status.py` `test_duplicate_of_a_read_post_counts` | Рецепт: нет
   Читать: `app/mcp/tools/status.py`, `fetch_new.py` (`FRESH`, `_links`), `channels.py` `LIST`, `mark_read.py` `ADVANCE` (используют `DUP_HIDDEN`)
   Готово, когда: `test_status.py`, `test_fetch_new.py`, `test_mark_read.py`, `test_channels_tool.py` зелёные | Документация: `app/mcp/CLAUDE.md` (Traps: алиас `c` в `DUP_HIDDEN`, Known issues −N12), `mcp-tools.md`, концепция «`fetch_new`» если описывает скрытие дублей, реестр N12
 
-- [ ] 2.3 N14: инвайт-ссылки скрыты во всех аргументах журнала
+- [x] 2.3 N14: инвайт-ссылки скрыты во всех аргументах журнала
   Файлы: `app/mcp/calllog.py`, `tests/test_mcp_transport.py` | Что сделать: падающие тесты: `strip_texts` на вложенных dict/list со ссылками `https://t.me/+H`, `t.me/joinchat/H`, `telegram.me/+H`; через `Client(mcp)` (`mcp_db`) вызовы `channel_posts(channel=…)`, `fetch_new(channels=[…])`, `search(…, channels=[…])`, `memory_read(channels=[…])` с инвайтом → в `tool_calls.args` нет хэша. Затем `INVITE_RE` и рекурсивная замена по «Общим решениям».
   Образец: `tests/test_mcp_transport.py` `test_strip_texts`, `test_every_tool_logged` | Рецепт: 1 (последний пункт: секрет не в журнале)
   Читать: `app/mcp/calllog.py`, `tests/test_mcp_transport.py`, `app/common/targets.py` (`parse`, формы инвайта)
   Готово, когда: `test_mcp_transport.py`, `test_channels_tool.py` зелёные | Документация: `app/mcp/CLAUDE.md` (Files `calllog.py`, Invariants, Known issues −N14), `mcp-tools.md` (журнал), реестр N14
 
-- [ ] 2.4 N15: что видит клиент при psycopg-ошибке инструмента
+- [x] 2.4 N15: что видит клиент при psycopg-ошибке инструмента
   Файлы: `tests/test_mcp_transport.py`, при необходимости `app/mcp/calllog.py` | Что сделать: тест через `Client` (как `test_exception_text_hidden`): инструмент вызывает реальное нарушение `CHECK` в БД (psycopg `CheckViolation`); проверить `is_error`, отсутствие текста исключения и имени ограничения в ответе, строку `tool_calls` с `ok=false`. Текст виден → в `logged` после записи `ok=false`: `log.warning("%s failed (%s)", tool, ClassName)`, затем `raise RuntimeError("<tool> failed on the server (<ClassName>). Retry once; if it fails again, tell the user to check the server logs") from None`; тест проверяет этот текст. Не виден → кода нет. В обоих случаях поправить docstring `logged` (сослаться на тест).
   Образец: `tests/test_mcp_transport.py` `test_exception_text_hidden` | Рецепт: нет
   Читать: `app/mcp/calllog.py`, `tests/test_mcp_transport.py` (фикстура `mcp_db`, `calls`)

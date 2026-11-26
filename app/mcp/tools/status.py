@@ -43,9 +43,12 @@ NAME = "COALESCE(c.username, c.title, '#' || c.id)"
 READABLE = "c.status IN ('active', 'error')"
 POST_KEY = "COALESCE('g' || p.grouped_id, 'm' || p.msg_id)"  # an album counts once
 # A duplicate `p` is hidden while its original is unread (read_state only) and shown; after
-# that it is a post of its own (`fetch_new`: `repost of <original> (already read)`).
+# that it is a post of its own (`fetch_new`: `repost of <original> (already read)`). An original
+# of a channel that is not `READABLE` never gets read, so its duplicates are shown at once (N12);
+# the alias `c` inside `EXISTS` shadows the outer `c` on purpose.
 DUP_HIDDEN = f"""(p.dup_of IS NOT NULL AND EXISTS (
   SELECT 1 FROM posts o
+  JOIN channels c ON c.id = o.channel_id AND {READABLE}
   LEFT JOIN read_state ro ON ro.channel_id = o.channel_id AND ro.reader_id = {READER}
   WHERE o.id = p.dup_of AND o.deleted_at IS NULL AND NOT o.is_ad
     AND o.msg_id > COALESCE(ro.read_until_id, 0)))"""

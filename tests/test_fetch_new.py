@@ -413,3 +413,19 @@ async def test_duplicate_hidden_until_original_read(db):
     out = await fetch(db)
     assert "[rates_y/5] 11-24 23:17 · repost of econ_x/1 (already read)\n" in out + "\n"
     assert parse(out)[0]["posts"] == 1
+
+
+@pytest.mark.parametrize("status", ["paused", "archived"])
+async def test_duplicate_of_unreadable_original_shown(db, status):
+    """N12: an unread original in a `paused` or `archived` channel never gets read, so its
+    duplicate is shown at once as `repost of <original>`; an `active` original still hides it."""
+    gone = await channel(db, "old_arch", status=status)
+    econ = await channel(db, "econ_x")
+    rates = await channel(db, "rates_y")
+    await post(db, rates, 5, "Оригинал.", dup_of=await post(db, gone, 1, "Оригинал."))
+    await post(db, rates, 6, "Свой.", dup_of=await post(db, econ, 1, "Свой."))
+
+    out = await fetch(db, channels=["rates_y"])
+    assert "[rates_y/5] 11-24 23:17 · repost of old_arch/1\n" in out + "\n"
+    fields, refs = parse(out)
+    assert (refs, fields["left"], fields["cursor"]) == (["rates_y/5"], 0, {rates: 6})
