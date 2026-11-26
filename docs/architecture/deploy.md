@@ -73,7 +73,7 @@ Source: concept «Доступ, безопасность, развёртыван
 | Name | Used by | Note |
 | --- | --- | --- |
 | `COMPOSE_PROFILES` | compose | `prod` on the server |
-| `POSTGRES_PASSWORD` | postgres, mcp, collector, dev | 32+ chars, `openssl rand -hex 24`; default `local-only` (local only). `DATABASE_URL` is built by compose. Applied only when the `pgdata` volume is first initialised; to change it later: `docker compose exec postgres psql -U tgreader -d tgreader`, there `\password tgreader` (= `ALTER USER`, the password stays out of shell history), then edit `.env` and `docker compose up -d`. Editing `.env` alone is not enough |
+| `POSTGRES_PASSWORD` | postgres, mcp, collector, dev | 32+ chars, `openssl rand -hex 24`; default `local-only` (local only). `DATABASE_URL` is built by compose. Applied only when the `pgdata` volume is first initialised; to change it later: `docker compose exec postgres psql -U tgreader -d tgreader`, there `\password tgreader` (= `ALTER USER`, the password stays out of shell history), then edit `.env` and run `ops/deploy.sh` (recreates the services with the new value and checks the secrets, A20; its dump uses the local socket). Editing `.env` alone is not enough: it only locks `mcp` and `collector` out (`docs/CHECKLIST.md` «`.env`») |
 | `MCP_DOMAIN` | caddy | e.g. `mcp.example.com`; default `localhost` |
 | `ALLOWED_IPS` | caddy | space-separated CIDRs; default `160.79.104.0/21 153.61.208.0/20` (Anthropic outbound IPv4, [platform.claude.com/docs/en/api/ip-addresses](https://platform.claude.com/docs/en/api/ip-addresses), checked 2026-11-25; no IPv6). Debugging a refused connector: `docs/CHECKLIST.md` «Приёмка в claude.ai (1.11)» |
 | `MCP_PATH_SECRET` | caddy | 32+ chars, `openssl rand -hex 24` |

@@ -15,7 +15,7 @@
 - `tools/mark_read.py` `mark_read` — `ADVANCE` (forward-only `read_state` upsert + count), `_save_digest`.
 - `tools/posts.py` `get_posts`, `channel_posts` — `render_channel`; SQL `GET`, `ALSO`, `PERIOD`; `REFS_MAX`, `MIN_BLOCK`.
 - `tools/search.py` `search` — `render`, `_fuzzy_terms`; SQL `SEARCH`, `HEADLINE`; `FUZZY_BELOW`, `FRESH_DAYS`.
-- `tools/memory_read.py` `memory_read` — `render`, `_card`, `_index`, `_topic`, `_shifts`, `_forecasts`, `_digest`; SQL `NAMES`, `CARDS`, `TOPIC_ROWS`; `CHANNELS_MAX`.
+- `tools/memory_read.py` `memory_read` — `render`, `_card`, `_index`, `_topic`, `_shifts`, `_forecasts`, `_digest`, `_listed` + `_left` (the `left` line ≤ `TAIL_MAX`, then `… and K more`); SQL `NAMES`, `CARDS`, `TOPIC_ROWS`; `CHANNELS_MAX`, `TAIL_MAX`, `CALL`.
 - `tools/remember.py` `remember` — `save` → `_item` → `_dossier` / `_forecast` / `_outcome`; `_post`, `_topic`, `_limits`; `FIELDS`, `ITEMS_MAX`, `STATEMENT_MAX`.
 - `tools/memory_rewrite.py` `memory_rewrite` — `rewrite` → `_card` (version check, `_lost` refs) / `_topic` (new summary row); `FIELDS`, `SHORTEN`.
 - `tools/channels.py` `channels` — `ACTIONS`, `MOVES` (+ `resume` of a `paused` non-member → `new`), `STATUSES`, `_list(conn, now)` (subscription segment, `_wait`), `_add` / `_add_many` (`targets`, ≤ `TARGETS_MAX`, numbered lines) over `_target` (`add_target`, `history_days` ≤ `HISTORY_DAYS_MAX` only for a new row) + `NOTIFY`, `_move`, `_queued` (`_place`, `_left`; also answered for an `error`/`archived` row resumed while still `member`, which is not in `QUEUED`). `tools/diag.py` `echo` — `ECHO_MAX`; diagnostics until P1 1.12, builds its `ERROR` line by hand.
@@ -30,7 +30,7 @@
 - Hard rule 4: no Telegram import; writes only in `mark_read`, `remember`, `memory_rewrite`, `channels` (`DROP_GROUPS` is the one `DELETE`: `set_groups` replace). Hard rule 5: `remember._post` (`ref_wrong_channel`); a `note` goes only to `_global`.
 - Hard rule 6: `ADVANCE` moves only forward; `memory_rewrite._card` checks `version`; repeated `remember` items, digests and summaries write nothing.
 - Hard rule 8: reading tools, `remember`, `channels` stay within `page_chars` by `Page` or `cut`; `mark_read`, `memory_rewrite` answer short `OK` lines; `echo` excepted. Hard rule 9: dates only via `app/common/dates.py`.
-- Every call → `tool_calls` by `logged` with `strip_texts` (no texts, invites in `target`/`targets` → `hidden`, an invite hash in any other argument → `<hidden>`; Hard rule 3); the SDK hides exception text, psycopg errors included (`test_exception_text_hidden`, `test_db_error_text_hidden`).
+- Every call → `tool_calls` by `logged` with `strip_texts` (no texts, invites in `target`/`targets` → `hidden`, an invite hash in any other argument → `<hidden>`; Hard rule 3); the SDK hides exception text from the client, psycopg errors included (`test_exception_text_hidden`, `test_db_error_text_hidden`), but logs the full traceback (N19).
 
 ## How to change
 - Tool or argument: recipe 3; sample `status` + `tests/test_status.py` `test_full_snapshot`; register in `server.py`, add to `test_tools_and_annotations`, `EVERY_TOOL` and the `tools/list` set in `tests/test_mcp_http.py`; `guide.md` sections. Run the tool's file (`tests/CLAUDE.md`) + `tests/test_mcp_transport.py`.
@@ -56,4 +56,4 @@
 - A19 post text can drive `channels` writes without confirmation
 - A27 `echo` still registered, ignores `page_chars`
 - N3 parallel identical notes or summaries are both written
-- N17 `memory_read` `left` line unbounded, may exceed page
+- N19 tool exception traceback with DB data in the `mcp` log

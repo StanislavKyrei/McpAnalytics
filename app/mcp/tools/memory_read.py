@@ -28,7 +28,8 @@ head, even without a card — the dossier index (`index`). After it a block per 
 visible rows: the latest active summary, the entries after its `covers_until`, every `shift`;
 the virtual topics "Смена позиций" = all the channel's shifts, "Прогнозы" = all its
 forecasts), then the forecasts block for `forecasts=open|all`. Then the last `digests` digests
-of reader 1, newest first. Blocks that do not fit `state.page_chars` are named in the last line.
+of reader 1, newest first. Blocks that do not fit `state.page_chars` are named in the last line,
+while it stays ≤ `TAIL_MAX`, then `, … and K more`.
 """
 
 from datetime import datetime
@@ -59,6 +60,9 @@ CARD_MODES = ("full", "head", "none")
 FORECAST_MODES = ("none", "open", "all")
 # No digest block is shorter, so a page holds at most `page_chars // MIN_DIGEST` digests.
 MIN_DIGEST = len("# digest #1 · 2026-11-24 21:05")
+# The `left N: a, b` part of the last line lists names while it stays this long (N17).
+TAIL_MAX = 1000
+CALL = ". Call memory_read again for them"
 
 NAMES = f"SELECT c.id, {NAME} FROM channels c WHERE c.id = ANY(%s::bigint[])"
 
@@ -269,6 +273,24 @@ def _digest(row: tuple[int, datetime, str | None, int | None, str], tz: ZoneInfo
     return "\n".join([SEP.join(parts), *([text.strip()] if text.strip() else [])])
 
 
+def _listed(names: list[str]) -> int:
+    """How many of `names` the `left` line lists: while `left N: a, b` stays ≤ `TAIL_MAX`."""
+    size = len(f"left {len(names)}: ")
+    for i, name in enumerate(names):
+        size += len(name) + (2 if i else 0)
+        if size > TAIL_MAX:
+            return i
+    return len(names)
+
+
+def _left(names: list[str]) -> str:
+    """`left N: a, b. Call memory_read again for them`; names past `TAIL_MAX` →
+    `left N: a, b, … and K more. Call …`."""
+    shown = _listed(names)
+    more = [f"… and {len(names) - shown} more"] if shown < len(names) else []
+    return f"left {len(names)}: {', '.join(names[:shown] + more)}{CALL}"
+
+
 def _check(arg: str, value: str, modes: tuple[str, ...]) -> None:
     if value not in modes:
         raise ToolError(
@@ -331,14 +353,18 @@ async def render(
         cur = await conn.execute(DIGESTS, (READER, min(digests, limit // MIN_DIGEST)))
         blocks += [(f"digest #{row[0]}", _digest(row, tz)) for row in await cur.fetchall()]
 
-    tail = "left {}: {}. Call memory_read again for them"
-    # Room for the tail is reserved as if it were the page header's cursor.
-    page = Page(limit, tail.format(len(blocks), ", ".join(n for n, _ in blocks)))
+    names = [name for name, _ in blocks]
+    # Room for the `left` line is reserved as if it were the page header's cursor: the line of
+    # all names if they fit (a rest's line is shorter), else the longest cut line.
+    bound = _left(names)
+    if _listed(names) < len(names):
+        bound = "x" * (TAIL_MAX + len(f", … and {len(names)} more{CALL}"))
+    page = Page(limit, bound)
     shown = 0
     while shown < len(blocks) and page.add(blocks[shown][1]):
         shown += 1
-    rest = [name for name, _ in blocks[shown:]]
-    return "\n".join(page.blocks + ([tail.format(len(rest), ", ".join(rest))] if rest else []))
+    rest = names[shown:]
+    return "\n".join(page.blocks + ([_left(rest)] if rest else []))
 
 
 @tool_errors

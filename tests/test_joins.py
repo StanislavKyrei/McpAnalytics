@@ -520,14 +520,14 @@ async def test_failed_leave_keeps_member_and_others_leave(pool):
 
     def leave(r):
         if r.channel.channel_id == 1:
-            raise ChannelPrivateError(r)
+            raise RuntimeError("boom")
         return telegram.leave(r)
 
     client.handlers["LeaveChannelRequest"] = leave
-    assert await run(client, pool) == {"broken": CLOSED}
+    assert await run(client, pool) == {"broken": OTHER}
     assert client.names == ["LeaveChannelRequest"] * 2
     flags = "SELECT status, member, error FROM channels WHERE id = %s"
-    assert await one(pool, flags, (broken,)) == ("archived", True, CLOSED)
+    assert await one(pool, flags, (broken,)) == ("archived", True, OTHER)
     assert await one(pool, flags, (gone,)) == ("archived", False, None)
     assert telegram.members == {1}
 
@@ -536,6 +536,26 @@ async def test_failed_leave_keeps_member_and_others_leave(pool):
     assert await run(client, pool) == {}
     assert [c.channel.channel_id for c in client.calls] == [1]
     assert await one(pool, flags, (broken,)) == ("archived", False, None)
+
+
+async def test_leave_of_closed_channel_counts_as_left(pool, caplog):
+    closed = await add(pool, "closed", status="archived", tg_id=1, member=True)
+    client = FakeClient()
+
+    def leave(r):
+        raise ChannelPrivateError(r)
+
+    client.handlers["LeaveChannelRequest"] = leave
+    with caplog.at_level(logging.INFO, logger=joins.__name__):
+        assert await run(client, pool) == {}  # not in `last_pass.errors` (N16)
+    assert client.names == ["LeaveChannelRequest"]
+    flags = "SELECT status, member, error FROM channels WHERE id = %s"
+    assert await one(pool, flags, (closed,)) == ("archived", False, None)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+    client.calls.clear()
+    await run(client, pool)
+    assert client.names == []  # no leave retried every pass
 
 
 @pytest.mark.parametrize(
