@@ -179,3 +179,11 @@ async def test_write_last_pass(db):
     await write_last_pass(db, T0 + timedelta(minutes=20), 0, {})
     assert (await get_state(db, "last_pass"))["errors"] == {}
     assert await one(db, "SELECT count(*) FROM state WHERE key = 'last_pass'") == (1,)
+
+    await write_last_pass(db, T0, 0, {}, fatal="AuthKeyUnregisteredError")
+    assert await get_state(db, "last_pass") == {
+        "at": "2026-11-24T10:00:00+00:00",
+        "new_posts": 0,
+        "errors": {},
+        "fatal": "AuthKeyUnregisteredError",
+    }

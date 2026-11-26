@@ -403,6 +403,55 @@ async def test_errors_are_fixed_texts_without_invite_hash(pool, caplog):
         assert await get_state(conn, "flood_until") is None
 
 
+async def test_transient_errors_keep_queue_and_retry(pool, caplog):
+    invited = await add(pool, invite=f"+{SECRET}1")
+    named = await add(pool, "named")
+    expired = await add(pool, invite=f"+{SECRET}2")
+    async with pool.connection() as conn:
+        await set_state(conn, "join_per_pass", 5)
+    client = FakeClient()
+    down = True
+
+    def check(r):
+        if r.hash.endswith("2"):
+            raise InviteHashExpiredError(r)
+        if down:
+            raise ConnectionError(f"reset {r.hash}")
+        return ChatInvite(title="t", photo=PhotoEmpty(id=0), participants_count=0, color=0)
+
+    def join(r):
+        if down:
+            raise ConnectionError("reset")
+        return telegram.join(r)
+
+    telegram = Telegram(client, {"named": 2}, members=set())
+    client.handlers |= {
+        "CheckChatInviteRequest": check,
+        "JoinChannelRequest": join,
+        "ImportChatInviteRequest": lambda r: SimpleNamespace(chats=[tg_channel(1)]),
+    }
+    caplog.set_level(logging.DEBUG)
+    errors = await run(client, pool)
+    assert errors == {
+        f"#{invited}": "ConnectionError",
+        "named": "ConnectionError",
+        f"#{expired}": EXPIRED,
+    }
+    assert (await row(pool, invited))[:2] == ("new", "ConnectionError")  # still queued
+    assert (await row(pool, named))[:3] == ("joining", "ConnectionError", 2)
+    assert (await row(pool, expired))[:2] == ("error", EXPIRED)
+    assert SECRET not in caplog.text
+
+    down = False
+    client.calls.clear()
+    assert await run(client, pool, NOW + timedelta(hours=2)) == {}
+    assert "ImportChatInviteRequest" in client.names and "JoinChannelRequest" in client.names
+    assert (await row(pool, invited))[:3] == ("active", None, 1)
+    assert (await row(pool, named))[:3] == ("active", None, 2)
+    assert (await row(pool, expired))[:2] == ("error", EXPIRED)
+    assert SECRET not in caplog.text
+
+
 async def test_join_flood_keeps_queue_and_loads_members(pool):
     a = await add(pool, "a")
     b = await add(pool, "b", tg_id=2)  # already a member

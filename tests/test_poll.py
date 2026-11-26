@@ -7,10 +7,11 @@ from types import SimpleNamespace
 
 import anyio
 import pytest
-from telethon.errors import ChannelPrivateError
+from telethon.errors import AuthKeyUnregisteredError, ChannelPrivateError
 from telethon.tl.types import MessageService
 
 from app.collector import poll
+from app.collector.health import check
 from app.collector.poll import CLOSED, run_pass, serve
 from app.collector.tg import Tg
 from app.common.config import Config
@@ -97,8 +98,8 @@ async def test_pass_collects_oldest_first_in_batches(pool):
 
     assert await a_pass(client, pool, ping=pings, joins=no_joins) is True
     assert await collected(pool, ch) == (6, "active", None, 5)
-    assert client.names == ["GetHistoryRequest"] * 4
-    assert [r.offset_id for r in client.calls] == [1, 3, 5, 7]  # 1-2, 3-4, 5-6, none above 6
+    assert client.names == ["GetUsersRequest"] + ["GetHistoryRequest"] * 4
+    assert [r.offset_id for r in client.calls[1:]] == [1, 3, 5, 7]  # 1-2, 3-4, 5-6, none above 6
     assert await one(pool, "SELECT last_polled_at IS NOT NULL FROM channels WHERE id = %s", (ch,))
     async with pool.connection() as conn:
         assert await get_state(conn, "last_pass") == {
@@ -135,7 +136,8 @@ async def test_resume_after_failure(pool):
 
     await a_pass(client, pool)
     assert await collected(pool, ch) == (5, "active", None, 5)
-    assert [r.offset_id for r in client.calls] == [1, 3, 3, 5]
+    histories = [r for r in client.calls if type(r).__name__ == "GetHistoryRequest"]
+    assert [r.offset_id for r in histories] == [1, 3, 3, 5]
 
 
 async def test_one_channel_fails_others_collected(pool):
@@ -197,15 +199,64 @@ async def test_long_flood_stops_pass(pool):
     first = await channel(pool, "first", 100)
     second = await channel(pool, "second", 200)
     client = FakeClient({100: posts(100, [1]), 200: posts(200, [1])})
-    client.floods = [3600]
+    client.floods_by = {"GetHistoryRequest": [3600]}
     pings = Pings()
     await a_pass(client, pool, ping=pings)
-    assert len(client.calls) == 1  # the second channel is not asked
+    assert client.names == ["GetUsersRequest", "GetHistoryRequest"]  # second channel not asked
     assert await collected(pool, first) == (0, "active", None, 0)
     assert await collected(pool, second) == (0, "active", None, 0)
     async with pool.connection() as conn:
         assert await get_state(conn, "flood_until") is not None
         assert (await get_state(conn, "last_pass"))["errors"] == {}
+    assert pings.count == 1
+
+
+async def test_dead_session_fails_pass(pool):
+    ch = await channel(pool, "econ", 100)
+    client = FakeClient({100: posts(100, [1])})
+
+    def dead(request):
+        raise AuthKeyUnregisteredError(request)
+
+    client.handlers["GetUsersRequest"] = dead
+    joined = []
+
+    async def joins(tg, p):
+        joined.append(1)
+        return {}
+
+    pings = Pings()
+    assert await a_pass(client, pool, ping=pings, joins=joins) is True
+    assert client.names == ["GetUsersRequest"]  # no joins, no history
+    assert joined == []
+    assert await collected(pool, ch) == (0, "active", None, 0)
+    async with pool.connection() as conn:
+        last = await get_state(conn, "last_pass")
+        assert last == {
+            "at": NOW.isoformat(),
+            "new_posts": 0,
+            "errors": {},
+            "fatal": "AuthKeyUnregisteredError",
+        }
+        assert (await check(conn, NOW))[0] is False
+    assert pings.count == 0
+
+
+async def test_long_flood_on_probe_stops_pass(pool):
+    ch = await channel(pool, "econ", 100)
+    client = FakeClient({100: posts(100, [1])})
+    client.floods = [3600]
+    pings = Pings()
+    assert await a_pass(client, pool, ping=pings) is True
+    assert client.names == ["GetUsersRequest"]
+    assert await collected(pool, ch) == (0, "active", None, 0)
+    async with pool.connection() as conn:
+        assert await get_state(conn, "flood_until") is not None
+        assert await get_state(conn, "last_pass") == {
+            "at": NOW.isoformat(),
+            "new_posts": 0,
+            "errors": {},
+        }
     assert pings.count == 1
 
 
@@ -218,7 +269,12 @@ async def test_long_join_flood_keeps_polling(pool):
     )
     client.floods_by = {"JoinChannelRequest": [3600]}
     assert await a_pass(client, pool) is True
-    assert client.names == ["GetChannelsRequest", "JoinChannelRequest", "GetHistoryRequest"]
+    assert client.names == [
+        "GetUsersRequest",
+        "GetChannelsRequest",
+        "JoinChannelRequest",
+        "GetHistoryRequest",
+    ]
     assert await collected(pool, active) == (1, "active", None, 1)
     async with pool.connection() as conn:
         assert await get_state(conn, "join_flood_until") is not None

@@ -4,7 +4,8 @@
     OK: 27 channels advanced, 212 posts marked read, digest #41 saved
 
 Marks (reader 1) come from a `fetch_new` cursor (each channel's msg_id, at most its newest
-post) or from `before_date` (each channel's newest post dated before it); `group` limits both.
+post) or from `before_date` (each `active`/`error` channel's newest post dated before it, the
+channels `status` counts); `group` limits both.
 `read_until_id` only moves forward. "Posts marked read" = the posts `status` counted as unread
 in the newly read ranges (albums once; no ads, deleted or hidden duplicates), counted in the
 same statement as the update, before it. A digest equal to a saved one is not saved again, so a
@@ -18,19 +19,22 @@ from app.common.dates import local_tz, parse_local
 from app.mcp.errors import ToolError, tool_errors
 from app.mcp.formatters import ok
 from app.mcp.tools.fetch_new import _selected
-from app.mcp.tools.status import DUP_HIDDEN, POST_KEY, READER
+from app.mcp.tools.status import DUP_HIDDEN, POST_KEY, READABLE, READER
 
 # One statement: every part sees read_state before the update, so the count is of the posts
 # that were unread. A cursor mark above a channel's newest post is lowered to it, so a forged or
-# stale cursor cannot pre-mark posts that have not arrived yet.
+# stale cursor cannot pre-mark posts that have not arrived yet; `LEAST` ignores NULL, so a channel
+# without posts counts as newest 0 and is not moved (N13). `before_date` moves only `READABLE`
+# channels (N6, N8); the cursor branch is not filtered (it holds `fetch_new` channels).
 ADVANCE = f"""
 WITH wanted AS (
   SELECT k.channel_id,
-         LEAST(k.mark, (SELECT max(p.msg_id) FROM posts p WHERE p.channel_id = k.channel_id))
-           AS mark
+         LEAST(k.mark, COALESCE(
+           (SELECT max(p.msg_id) FROM posts p WHERE p.channel_id = k.channel_id), 0)) AS mark
   FROM unnest(%(ids)s::bigint[], %(marks)s::bigint[]) AS k(channel_id, mark)
   UNION ALL
-  SELECT p.channel_id, max(p.msg_id) FROM posts p WHERE p.date < %(before)s::timestamptz
+  SELECT p.channel_id, max(p.msg_id) FROM posts p JOIN channels c ON c.id = p.channel_id
+  WHERE p.date < %(before)s::timestamptz AND {READABLE}
   GROUP BY p.channel_id
 ),
 target AS (

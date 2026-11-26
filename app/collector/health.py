@@ -1,6 +1,7 @@
 """Docker healthcheck of the collector: `python -m app.collector.health`.
 
-Exit 0 if `state.last_pass` is younger than `state.pass_stale_min` minutes, else 1. No
+Exit 0 if `state.last_pass` is younger than `state.pass_stale_min` minutes, else 1; a failed
+pass (`last_pass.fatal`: the session probe failed, run `ops/login.sh`) is unhealthy at any age. No
 `last_pass` yet (fresh install waiting for `ops/login.sh`, or the first pass still running)
 counts as healthy: there is nothing stale yet, and an unhealthy collector would fail
 `docker compose up --wait` in `ops/deploy.sh` before the login. Prints one line; a failure to
@@ -27,6 +28,8 @@ async def check(conn: AsyncConnection, now: datetime) -> tuple[bool, str]:
     last = await get_state(conn, "last_pass")
     if last is None:
         return True, "no pass yet (waiting for login or the first pass)"
+    if last.get("fatal"):
+        return False, f"last pass failed: {last['fatal']}"
     limit = await get_state(conn, "pass_stale_min")
     age = now - datetime.fromisoformat(last["at"])
     minutes = int(age.total_seconds() // 60)

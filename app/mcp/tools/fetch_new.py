@@ -9,8 +9,8 @@
       also: rates_y/881, macro_z/90
     [econ_x/4515] 11-24 18:40 · views 7k ~x1.0 · repost of china_w/7701 (already read)
 
-Unread (reader 1) = `msg_id > max(read_until_id, cursor[channel])` of a channel neither `paused`
-nor `archived`, not deleted, not an ad, not a hidden duplicate (`DUP_HIDDEN`); an album
+Unread (reader 1) = `msg_id > max(read_until_id, cursor[channel])` of an `active` or `error`
+channel (`READABLE`), not deleted, not an ad, not a hidden duplicate (`DUP_HIDDEN`); an album
 (`grouped_id`) is one post (the count of `status`). Channels with more unread first (then by
 name), a channel's posts in msg_id (= time) order; at most `state.page_per_channel` posts per
 channel and `state.page_chars` per page. `left` = unread posts after this page. The cursor
@@ -31,7 +31,7 @@ from app.common.state import get_state
 from app.mcp.errors import ToolError, tool_errors
 from app.mcp.formatters import SEP, Page, media_of, post_block, post_head, post_text
 from app.mcp.memory_common import forecast_heads
-from app.mcp.tools.status import DUP_HIDDEN, NAME, POST_KEY, READER
+from app.mcp.tools.status import DUP_HIDDEN, NAME, POST_KEY, READABLE, READER
 
 # Resonance = views / median views of the channel's posts dated in [now - MEDIAN_SPAN,
 # now - FRESH_AGE); a post younger than FRESH_AGE still gains views: `~x1.8`.
@@ -50,7 +50,7 @@ WITH marks AS (
   LEFT JOIN read_state r ON r.channel_id = c.id AND r.reader_id = %(reader)s
   LEFT JOIN unnest(%(ids)s::bigint[], %(marks)s::bigint[]) AS k(channel_id, mark)
          ON k.channel_id = c.id
-  WHERE c.status NOT IN ('paused', 'archived')
+  WHERE {READABLE}
     AND (%(only)s::bigint[] IS NULL OR c.id = ANY(%(only)s::bigint[]))
 ),
 fresh AS (

@@ -8,7 +8,9 @@ load the channel's `history_days` (else `state.history_days`) newest first, down
 `last_collected_id` if posts were collected before; a channel without them is marked read for
 every reader; status `active`.
 Failures -> one of the fixed texts of concept «Записи в Telegram», status `error`; a pending
-join request keeps `joining` and is not re-sent. `archived` -> `LeaveChannel` while `member`.
+join request keeps `joining` and is not re-sent. `TRANSIENT` failures keep the status (the channel
+stays queued and is retried next pass) with the class name in `error`.
+`archived` -> `LeaveChannel` while `member`.
 `JoinFloodStop` (join-area flood) -> the channel waits in the queue without an error, leaves wait
 for the next pass; members already joined are still loaded.
 Invite hashes never reach logs, errors or exceptions: only fixed texts and class names do.
@@ -19,6 +21,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import psycopg
 from psycopg.rows import namedtuple_row
 from psycopg_pool import AsyncConnectionPool
 from telethon.errors import (
@@ -29,6 +32,9 @@ from telethon.errors import (
     InviteHashExpiredError,
     InviteHashInvalidError,
     InviteRequestSentError,
+    ServerError,
+    TimedOutError,
+    UnauthorizedError,
     UserChannelsTooMuchError,
     UsernameInvalidError,
     UsernameNotOccupiedError,
@@ -81,6 +87,8 @@ TEXTS = {
     UsernameNotOccupiedError: CLOSED,
     UsernameInvalidError: CLOSED,
 }
+# Network, Telegram server and DB hiccups: the channel stays queued with the class name (N10).
+TRANSIENT = (OSError, ServerError, TimedOutError, UnauthorizedError, psycopg.OperationalError)
 
 PENDING = """
 SELECT id, username, invite, tg_id, access_hash, error, member, last_collected_id,
@@ -318,6 +326,11 @@ async def process(
             raise
         except JoinFloodStop as e:
             log.info("channel %s waits: joins paused until %s", name, e.until.isoformat())
+        except TRANSIENT as e:
+            errors[name] = type(e).__name__
+            async with pool.connection() as conn:
+                await set_channel_error(conn, channel_id, errors[name], None)
+            log.warning("channel %s waits: %s, retried next pass", name, errors[name])
         except Exception as e:
             text = error_text(e)
             status = "joining" if text == REQUESTED else "error"
