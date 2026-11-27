@@ -8,8 +8,9 @@ from mcp.server.mcpserver import MCPServer
 
 from app.common.db import connect, make_pool
 from app.mcp import server
-from app.mcp.calllog import logged, strip_texts
+from app.mcp.calllog import ERROR_LINE, logged, strip_texts
 from app.mcp.server import mcp
+from app.mcp.tools.remember import FIELDS
 
 pytestmark = pytest.mark.anyio
 
@@ -85,6 +86,15 @@ async def test_tools_and_annotations(mcp_db):
         "scope",
     }
     assert set(tools["get_posts"].input_schema["properties"]) == {"refs"}
+    assert set(tools["memory_read"].input_schema["properties"]) == {
+        "channels",
+        "card",
+        "index",
+        "topics",
+        "forecasts",
+        "digests",
+        "skip",
+    }
     assert set(tools["remember"].input_schema["properties"]) == {"items"}
     assert set(tools["memory_rewrite"].input_schema["properties"]) == {
         "kind",
@@ -113,6 +123,17 @@ async def test_tools_and_annotations(mcp_db):
     }
 
 
+async def test_remember_items_schema(mcp_db):
+    """A13: `tools/list` names each item type of `remember` with its fields."""
+    async with Client(mcp) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+    items = tools["remember"].input_schema["properties"]["items"]
+    assert items["type"] == "array"
+    desc = items["description"]
+    for kind, fields in FIELDS.items():
+        assert f"{kind}: {', '.join(sorted(fields))}" in desc
+
+
 # One call per tool on an empty DB: answers and errors alike must land in `tool_calls`.
 EVERY_TOOL = {
     "guide": {"section": "deep"},
@@ -122,7 +143,7 @@ EVERY_TOOL = {
     "get_posts": {"refs": ["econ_x/1"]},
     "channel_posts": {"channel": "econ_x"},
     "search": {"query": "нефть"},
-    "memory_read": {"channels": ["_global"], "index": True, "digests": 1},
+    "memory_read": {"channels": ["_global"], "index": True, "digests": 1, "skip": 0},
     "remember": {
         "items": [{"type": "note", "topic": "Интересы", "text": "secret note text"}],
     },
@@ -152,7 +173,7 @@ async def test_every_tool_logged(mcp_db):
     assert sorted(r[0] for r in rows) == sorted(EVERY_TOOL)
     for name, args, out_chars, ok, ms_ok in rows:
         text = texts[name]
-        assert (out_chars, ok, ms_ok) == (len(text), not text.startswith("ERROR"), True)
+        assert (out_chars, ok, ms_ok) == (len(text), not ERROR_LINE.search(text), True)
         # `args` holds every argument (defaults too) except the stripped texts.
         assert strip_texts(EVERY_TOOL[name]).items() <= args.items()
     assert "digest" not in dict((r[0], r[1]) for r in rows)["mark_read"]
@@ -160,6 +181,16 @@ async def test_every_tool_logged(mcp_db):
     assert "secret note text" not in str(dict((r[0], r[1]) for r in rows)["remember"])
     assert texts["memory_rewrite"] == "OK: card saved · _global · v1"
     assert "secret" not in str(dict((r[0], r[1]) for r in rows)["memory_rewrite"])
+
+
+async def test_item_error_logged_not_ok(mcp_db):
+    """A14: a `remember` batch with one refused item is logged with ok=false."""
+    note = {"type": "note", "topic": "Интересы", "text": "Мои слова."}
+    batches = [[note], [note | {"text": "Другие слова."}, {"type": "prophecy"}]]
+    async with Client(mcp) as c:
+        texts = [(await c.call_tool("remember", {"items": b})).content[0].text for b in batches]
+    assert texts[1].splitlines()[1].startswith("2. ERROR bad_args: ")
+    assert [r[3] for r in await calls(mcp_db)] == [True, False]
 
 
 @pytest.mark.parametrize("n", [1, 34, 40_000, 200_000])

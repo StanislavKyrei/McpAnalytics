@@ -1,7 +1,7 @@
 """`status`: the first call of every reading (concept «MCP-сервер» → «`status`»).
 
     now 2026-11-25 09:12 · last pass 09:00 (ok, 41 new) · flood: none · backup pulled 5 days ago
-    joins: 3 queued · 4/15 in 24 h · join flood: none
+    joins: 3 queued · 2 to identify · 4/15 in 24 h · join flood: none
     unread 212 posts in 27 channels (ads hidden: 9) · full ≈ 184k chars · brief ≈ 61k · …
       Экономика 64: econ_x 12, rates_y 9
     plan full: 3 parts of ≤ 90k chars
@@ -28,9 +28,9 @@ from zoneinfo import ZoneInfo
 from psycopg import AsyncConnection
 
 from app.common.dates import local_tz, show, show_short
-from app.common.state import get_state
+from app.common.state import get_page_chars, get_state
 from app.mcp.errors import ToolError, tool_errors
-from app.mcp.formatters import SEP, cut, post_text, spaced
+from app.mcp.formatters import QUOTE, SEP, cut, post_text, spaced
 from app.mcp.parts import plan_lines
 
 READER = 1
@@ -48,28 +48,37 @@ POST_KEY = "COALESCE('g' || p.grouped_id, 'm' || p.msg_id)"  # an album counts o
 # the alias `c` inside the subquery shadows the outer `c` on purpose. A scalar subquery (at most
 # one row: keys `o.id`, `c.id`, `ro`), not `EXISTS`: the planner may turn a correlated `EXISTS`
 # into one hashed subplan built by reading all of `posts`; a scalar one always looks the
-# original up by `posts_pkey` (`tests/test_query_plans.py`).
+# original up by `posts_pkey` (`tests/test_query_plans.py`). Parameter `only` = the channel ids
+# of the reading (NULL = all): an original outside them is not read in it, so its duplicate is
+# shown as `repost of <original>` (A12); `status` and `channels list` pass NULL.
 DUP_HIDDEN = f"""(p.dup_of IS NOT NULL AND COALESCE((
   SELECT o.msg_id > COALESCE(ro.read_until_id, 0) FROM posts o
   JOIN channels c ON c.id = o.channel_id AND {READABLE}
   LEFT JOIN read_state ro ON ro.channel_id = o.channel_id AND ro.reader_id = {READER}
-  WHERE o.id = p.dup_of AND o.deleted_at IS NULL AND NOT o.is_ad), false))"""
-# The collector's join queue (`channels list`, `status`): not a member, no pending join
-# request; place by id. `REQUESTED` = `app/collector/joins.py` `REQUESTED` (no Telethon here).
+  WHERE o.id = p.dup_of AND o.deleted_at IS NULL AND NOT o.is_ad
+    AND (%(only)s::bigint[] IS NULL OR o.channel_id = ANY(%(only)s::bigint[]))), false))"""
+# Channels waiting for the collector (`channels list`, `status`): not a member, no pending join
+# request. Identified ones (`tg_id`) are the join queue, place by id; the others are first
+# looked up within `resolve_per_pass` (N33). `REQUESTED` = `app/collector/joins.py`
+# `REQUESTED` (no Telethon here).
 REQUESTED = "заявка подана, ждём одобрения"
-QUEUED = f"""(c.status IN ('new', 'joining') AND NOT c.member
-  AND c.error IS DISTINCT FROM '{REQUESTED}')"""
-QUEUE_SIZE = f"SELECT count(*) FROM channels c WHERE {QUEUED}"
+_WAITING = f"""c.status IN ('new', 'joining') AND NOT c.member
+  AND c.error IS DISTINCT FROM '{REQUESTED}'"""
+QUEUED = f"({_WAITING} AND c.tg_id IS NOT NULL)"
+TO_IDENTIFY = f"({_WAITING} AND c.tg_id IS NULL)"
+QUEUE_SIZE = f"""SELECT count(*) FILTER (WHERE {QUEUED}), count(*) FILTER (WHERE {TO_IDENTIFY})
+FROM channels c"""
 # The collector's join limit: real joins (`joined_at`) in the rolling 24 h.
 JOINED_24H = "SELECT count(*) FROM channels WHERE joined_at > now() - interval '24 hours'"
 
 # The volume estimate of `fetch_new` pages: a unit's text (an album's parts together) cut to
 # `mode_chars[mode]`, plus `POST_LINE_CHARS` per unit (head line `[ref] date · views · media`,
-# newlines, `[cut, N]`, `also:`) and, per channel with unread posts, `CHANNEL_LINE_CHARS`
+# newlines, `[cut, N]`, `also:`, the `QUOTE` of a text line: a few more lines of a long text
+# add 2 chars each, noise) and, per channel with unread posts, `CHANNEL_LINE_CHARS`
 # (`== name · groups · side · card vN`, the forecasts line) and its card head. Layout constants,
 # not settings: fitted by `tests/test_status.py` `test_volume_matches_fetch_new`.
 MODES = ("full", "brief", "headlines")
-POST_LINE_CHARS = 50
+POST_LINE_CHARS = 50 + len(QUOTE)
 CHANNEL_LINE_CHARS = 60
 
 # Unread units per channel (`posts`: shown, `ads`: hidden ads) with their text length summed
@@ -190,20 +199,27 @@ async def _head(conn: AsyncConnection, now: datetime, tz: ZoneInfo) -> str:
 
 
 async def _joins(conn: AsyncConnection, now: datetime, tz: ZoneInfo) -> str:
-    queued = (await (await conn.execute(QUEUE_SIZE)).fetchone())[0]
+    queued, unknown = await (await conn.execute(QUEUE_SIZE)).fetchone()
     joined = (await (await conn.execute(JOINED_24H)).fetchone())[0]
     per_day = await get_state(conn, "join_per_day")
     flood = _at(await get_state(conn, "join_flood_until"))
     wait = f"until {_clock(flood, now, tz)}" if flood and flood > now else "none"
     return SEP.join(
-        [f"joins: {queued} queued", f"{joined}/{per_day} in 24 h", f"join flood: {wait}"]
+        [
+            f"joins: {queued} queued",
+            f"{unknown} to identify",
+            f"{joined}/{per_day} in 24 h",
+            f"join flood: {wait}",
+        ]
     )
 
 
 async def unread_channels(conn: AsyncConnection) -> list[Unread]:
     """Channels with unread posts or hidden ads, by posts desc, then name."""
     limits = await get_state(conn, "mode_chars")
-    cur = await conn.execute(UNREAD, {"reader": READER} | {m: limits[m] for m in MODES})
+    cur = await conn.execute(
+        UNREAD, {"reader": READER, "only": None} | {m: limits[m] for m in MODES}
+    )
     out = []
     for cid, name, posts, ads, groups, *texts, head in await cur.fetchall():
         frame = posts * POST_LINE_CHARS + CHANNEL_LINE_CHARS + head if posts else 0
@@ -237,9 +253,11 @@ def _unread(rows: list[Unread]) -> list[str]:
 async def _errors(conn: AsyncConnection, now: datetime) -> str:
     cur = await conn.execute(ERRORS)
     errors = ", ".join(f"{name} ({error})" for name, error in await cur.fetchall()) or "none"
-    stale = await get_state(conn, "pass_stale_min")
     last = await get_state(conn, "last_pass")
-    idle = last is None or (now - _at(last["at"])).total_seconds() >= stale * 60
+    if last is None:  # before the first pass the collector is not idle, just new (N33)
+        return f"errors: {errors}{SEP}collector: no pass yet"
+    stale = await get_state(conn, "pass_stale_min")
+    idle = (now - _at(last["at"])).total_seconds() >= stale * 60
     return f"errors: {errors}{SEP}collector idle > {stale} min: {'yes' if idle else 'no'}"
 
 
@@ -288,7 +306,7 @@ async def render(
         await _memory(conn),
     ]
     out = "\n".join(lines)
-    limit = await get_state(conn, "page_chars")
+    limit = await get_page_chars(conn)
     return out if len(out) <= limit else cut(out, limit - len(f" [cut, {len(out)}]"))
 
 

@@ -19,6 +19,7 @@ CODES = frozenset(
         "bad_cursor",
         "bad_args",
         "limit",
+        "server_error",
     }
 )
 

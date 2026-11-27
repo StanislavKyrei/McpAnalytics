@@ -18,7 +18,7 @@
     - #14 · 2026-11-02 · due ~2026-12-20 · open · в декабре ставку не снизят · econ_x/4400
     # digest #41 · 2026-11-24 21:05 · scope all · 212 posts
     Digest text.
-    left 1: rates_y. Call memory_read again for them
+    left 1 block, next: rates_y. Call memory_read with the same arguments and skip=4
 
 A block per asked channel (in the order asked, a repeat once; `_global` = the memory about
 everything): the header `# <name> · v<version> · <local day of the card>` (`· no card` without
@@ -27,9 +27,12 @@ one, the name alone for `card=none`), the card head (`card=head`) or head and ca
 head, even without a card — the dossier index (`index`). After it a block per asked topic (its
 visible rows: the latest active summary, the entries after its `covers_until`, every `shift`;
 the virtual topics "Смена позиций" = all the channel's shifts, "Прогнозы" = all its
-forecasts), then the forecasts block for `forecasts=open|all`. Then the last `digests` digests
-of reader 1, newest first. Blocks that do not fit `state.page_chars` are named in the last line,
-while it stays ≤ `TAIL_MAX`, then `, … and K more`.
+forecasts; a title not in `topics` = `no such topic` with the close titles by
+`state.topic_similar`, N37), then the forecasts block for `forecasts=open|all`. Then the last
+`digests` digests of reader 1, newest first. The blocks come in this fixed order; `skip` =
+blocks already read.
+Blocks that do not fit `state.page_chars` are counted in the last line, which names the next
+one and the `skip` that reads on from it (N36).
 """
 
 from datetime import datetime
@@ -39,7 +42,7 @@ from psycopg import AsyncConnection
 
 from app.common.dates import local_tz, show, show_day
 from app.common.refs import GLOBAL, ref_of, resolve_channel
-from app.common.state import get_state
+from app.common.state import get_page_chars, get_state
 from app.mcp.errors import ToolError, tool_errors
 from app.mcp.formatters import SEP, Page, spaced
 from app.mcp.memory_common import (
@@ -50,6 +53,7 @@ from app.mcp.memory_common import (
     forecast_scores,
     norm_topic,
     score_text,
+    similar_titles,
     topic_sizes,
     virtual_topic,
 )
@@ -60,9 +64,7 @@ CARD_MODES = ("full", "head", "none")
 FORECAST_MODES = ("none", "open", "all")
 # No digest block is shorter, so a page holds at most `page_chars // MIN_DIGEST` digests.
 MIN_DIGEST = len("# digest #1 · 2026-11-24 21:05")
-# The `left N: a, b` part of the last line lists names while it stays this long (N17).
-TAIL_MAX = 1000
-CALL = ". Call memory_read again for them"
+CALL = ". Call memory_read with the same arguments and skip="
 
 NAMES = f"SELECT c.id, {NAME} FROM channels c WHERE c.id = ANY(%s::bigint[])"
 
@@ -195,13 +197,11 @@ def _topic_block(title: str, name: str, chars: int, entries: int, lines: list[st
     return "\n".join([head, *lines])
 
 
-async def _topic(conn: AsyncConnection, cid: int, name: str, title: str, tid: int | None) -> str:
+async def _topic(conn: AsyncConnection, cid: int, name: str, title: str, tid: int) -> str:
     """A dossier topic: `summary #<id> (to <covers_until>): …` (the id for `ops/memory.sh
     summary-revoke`), then `- <date> [shift|note] <text> · <ref>` by date. Size and count as
     in the index."""
-    rows = []
-    if tid is not None:
-        rows = await (await conn.execute(TOPIC_ROWS, {"ch": cid, "topic": tid})).fetchall()
+    rows = await (await conn.execute(TOPIC_ROWS, {"ch": cid, "topic": tid})).fetchall()
     lines, chars = [], 0
     for did, kind, day, text, covers, username, tg_id, msg_id in rows:
         chars += len(text)
@@ -212,6 +212,12 @@ async def _topic(conn: AsyncConnection, cid: int, name: str, title: str, tid: in
             lines.append(f"- {day:%Y-%m-%d} {mark}{text.strip()}{_ref(username, tg_id, msg_id)}")
     entries = sum(1 for row in rows if row[1] != "summary")
     return _topic_block(title, name, chars, entries, lines)
+
+
+def _unknown(title: str, name: str, similar: list[str]) -> str:
+    """`## <title> · <channel> · no such topic[; similar: a, b]`: a title not in `topics` (N37)."""
+    close = f"; similar: {', '.join(similar)}" if similar else ""
+    return SEP.join([f"## {title}", name, f"no such topic{close}"])
 
 
 async def _shifts(conn: AsyncConnection, cid: int, name: str) -> str:
@@ -273,22 +279,9 @@ def _digest(row: tuple[int, datetime, str | None, int | None, str], tz: ZoneInfo
     return "\n".join([SEP.join(parts), *([text.strip()] if text.strip() else [])])
 
 
-def _listed(names: list[str]) -> int:
-    """How many of `names` the `left` line lists: while `left N: a, b` stays ≤ `TAIL_MAX`."""
-    size = len(f"left {len(names)}: ")
-    for i, name in enumerate(names):
-        size += len(name) + (2 if i else 0)
-        if size > TAIL_MAX:
-            return i
-    return len(names)
-
-
-def _left(names: list[str]) -> str:
-    """`left N: a, b. Call memory_read again for them`; names past `TAIL_MAX` →
-    `left N: a, b, … and K more. Call …`."""
-    shown = _listed(names)
-    more = [f"… and {len(names) - shown} more"] if shown < len(names) else []
-    return f"left {len(names)}: {', '.join(names[:shown] + more)}{CALL}"
+def _left(left: int, name: str, skip: int) -> str:
+    """`left N blocks, next: <name>. Call memory_read with the same arguments and skip=<M>`."""
+    return f"left {_plural(left, 'block', 'blocks')}, next: {name}{CALL}{skip}"
 
 
 def _check(arg: str, value: str, modes: tuple[str, ...]) -> None:
@@ -306,17 +299,20 @@ async def render(
     topics: list[str] | None = None,
     forecasts: str = "none",
     digests: int = 0,
+    skip: int = 0,
 ) -> str:
-    """The answer: channel blocks with their topics and forecasts, then digests, within
-    `state.page_chars`."""
+    """The answer: channel blocks with their topics and forecasts, then digests, from block
+    `skip` on, within `state.page_chars`."""
     _check("card", card, CARD_MODES)
     _check("forecasts", forecasts, FORECAST_MODES)
     if digests < 0:
         raise ToolError("bad_args", f"digests={digests} is negative", "Pass digests 0 or more")
+    if skip < 0:
+        raise ToolError("bad_args", f"skip={skip} is negative", "Pass skip 0 or more")
     chans = await _selected(conn, channels)
     asked = await _asked_topics(conn, topics or [])
     tz = await local_tz(conn)
-    limit = await get_state(conn, "page_chars")
+    limit = await get_page_chars(conn)
     cards: dict[int, tuple] = {}
     heads: dict[int, str] = {}
     if card != "none":
@@ -333,6 +329,12 @@ async def render(
     scores: dict[int, Score] = {}
     if forecasts != "none":
         scores = await forecast_scores(conn, [cid for cid in chans if cid])
+    least = await get_state(conn, "topic_similar")
+    similar = {
+        title: await similar_titles(conn, title, least)
+        for title, tid in asked
+        if tid is None and title not in (FORECASTS, SHIFTS)
+    }
 
     blocks: list[tuple[str, str]] = []  # (name for the `left` line, block)
     for cid, name in chans.items():
@@ -347,24 +349,29 @@ async def render(
                     blocks.append((f"{name}: {title}", block))
             elif title == SHIFTS:
                 blocks.append((f"{name}: {title}", await _shifts(conn, cid, name)))
+            elif tid is None:
+                blocks.append((f"{name}: {title}", _unknown(title, name, similar[title])))
             else:
                 blocks.append((f"{name}: {title}", await _topic(conn, cid, name, title, tid)))
     if digests:
         cur = await conn.execute(DIGESTS, (READER, min(digests, limit // MIN_DIGEST)))
         blocks += [(f"digest #{row[0]}", _digest(row, tz)) for row in await cur.fetchall()]
 
+    if skip >= len(blocks):
+        raise ToolError(
+            "bad_args",
+            f"skip={skip} is past the last of {len(blocks)} blocks",
+            "Pass the skip of the last line, or 0",
+        )
     names = [name for name, _ in blocks]
-    # Room for the `left` line is reserved as if it were the page header's cursor: the line of
-    # all names if they fit (a rest's line is shorter), else the longest cut line.
-    bound = _left(names)
-    if _listed(names) < len(names):
-        bound = "x" * (TAIL_MAX + len(f", … and {len(names)} more{CALL}"))
-    page = Page(limit, bound)
-    shown = 0
+    # Room for the `left` line is reserved as if it were the page header's cursor: the line
+    # with the longest name and counts no shorter than any real one.
+    page = Page(limit, _left(len(names), max(names, key=len), len(names)))
+    shown = skip
     while shown < len(blocks) and page.add(blocks[shown][1]):
         shown += 1
-    rest = names[shown:]
-    return "\n".join(page.blocks + ([_left(rest)] if rest else []))
+    rest = [_left(len(names) - shown, names[shown], shown)] if shown < len(names) else []
+    return "\n".join(page.blocks + rest)
 
 
 @tool_errors
@@ -376,9 +383,10 @@ async def memory_read(
     topics: list[str] | None = None,
     forecasts: str = "none",
     digests: int = 0,
+    skip: int = 0,
 ) -> str:
     """Memory of 1-30 channels (_global = everything): card full/head/none, index of topics,
-    topics' texts, forecasts none/open/all with score, the last N digests."""
+    topics' texts, forecasts none/open/all with score, the last N digests; skip = blocks read."""
     return await render(
         conn,
         channels,
@@ -387,4 +395,5 @@ async def memory_read(
         topics=topics,
         forecasts=forecasts,
         digests=digests,
+        skip=skip,
     )

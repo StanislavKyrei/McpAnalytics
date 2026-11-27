@@ -144,42 +144,42 @@ HMAC курсора; страницы для `status`/`channels`/`remember` (в�
 ## Пункт 4. Выдача MCP
 Результат: части листаются без смешения и потерь, страницы полные, текст поста нельзя принять за структуру, резонанс честный. | Проверка пункта: полный набор и lint.
 
-- [ ] 4.1 N29: курсор хранит вид и фильтр
+- [x] 4.1 N29: курсор хранит вид и фильтр
   Файлы: `app/common/cursor.py`, `app/mcp/tools/fetch_new.py`, `posts.py`, `mark_read.py`, тесты `test_refs.py`/`test_fetch_new.py`/`test_posts.py`/`test_mark_read.py` | Что сделать: падающие тесты: страница 2 `fetch_new(cursor)` без фильтра даёт только каналы части; другой фильтр → `bad_cursor`; `mark_read(cursor=<channel_posts>)` → `bad_cursor`; `channel_posts` с курсором fetch_new → `bad_cursor`; курсор до P5 (без `k`) работает как раньше. Затем по «Общим решениям» (`encode_cursor`/`read_cursor` с полями, проверка типов).
   Образец: `tests/test_fetch_new.py` `test_group_and_channels_filters`, `tests/test_mark_read.py` `test_group_limits_a_cursor` | Рецепт: 4 (cursor — контракт: старая форма принимается)
   Читать: файлы выше; концепция «`fetch_new`», «`mark_read`», «`channel_posts`»
   Готово, когда: тесты файлов зелёные | Документация: `app/common/CLAUDE.md` (контракт cursor), `mcp-tools.md`, концепция, `app/mcp/guide.md` (продолжение части — `fetch_new(cursor=…)`), реестр N29
-- [ ] 4.2 N28: квота по кругам
+- [x] 4.2 N28: квота по кругам
   Файлы: `app/mcp/tools/fetch_new.py`, `tests/test_fetch_new.py`, `tests/test_status.py` | Что сделать: падающий тест: часть из 2 каналов по 60 постов, квота 15 → страница заполнена до `page_chars`, а не 30 постами. `FRESH` без отсечения по квоте (или с запасом), раскладка кругами по «Общим решениям». `test_every_post_once_over_pages`, `test_order_and_quota`, `test_volume_matches_fetch_new` — зелёные (поправить ожидания, не поведение).
   Образец: `tests/test_fetch_new.py` `test_every_post_once_over_pages` | Рецепт: 4
   Читать: `fetch_new.py` (`FRESH`, `_channels`, `render`), `app/mcp/formatters.py` `Page`; концепция «`fetch_new`»
   Готово, когда: `test_fetch_new.py`, `test_status.py`, `test_mark_read.py` зелёные; снапшот изменён вместе с концепцией | Документация: концепция «`fetch_new`» (квота — на круг), `mcp-tools.md`, реестр N28
-- [ ] 4.3 A12: дубль скрыт только при оригинале в выборке
+- [x] 4.3 A12: дубль скрыт только при оригинале в выборке
   Файлы: `app/mcp/tools/status.py`, `fetch_new.py`, `mark_read.py`, `channels.py`, тесты | Что сделать: падающий тест: `fetch_new(channels=[дубль])`, оригинал непрочитан в другом читаемом канале → дубль выдан с `repost of`; `mark_read` по этому курсору считает его; `status` без фильтра — скрыт, как раньше. Затем параметр `only` в `DUP_HIDDEN` по «Общим решениям».
   Образец: `tests/test_fetch_new.py` `test_duplicate_hidden_until_original_read` | Рецепт: нет
   Читать: `status.py` `DUP_HIDDEN`; `fetch_new.py` `_selected`, `FRESH`; `mark_read.py` `ADVANCE`; `channels.py` `LIST`
   Готово, когда: тесты `status`, `fetch_new`, `mark_read`, `channels` зелёные | Документация: концепция «`fetch_new`» (Дубли), `app/mcp/CLAUDE.md` (−A12), `mcp-tools.md`, реестр A12
-- [ ] 4.4 N30: префикс `> ` у текста поста
+- [x] 4.4 N30: префикс `> ` у текста поста
   Файлы: `app/mcp/formatters.py`, `app/mcp/tools/search.py`, `status.py` (константы оценки), снапшоты, тесты | Что сделать: тест: пост с текстом `[rates_y/881] 11-24 14:05 · views 40k\n== china_w · side cn` → каждая строка выдачи текста начинается с `> `. `post_block` и сниппет `search`; оценка `status` учитывает префикс (`test_volume_matches_fetch_new` в пределах 10 %). Снапшоты `fetch_new_page`, `channel_posts_page`, `get_posts`, `search`, `formatters_*`.
   Образец: `tests/test_formatters.py` (тест `post_block`), `tests/test_status.py` `test_volume_matches_fetch_new` | Рецепт: 4
   Читать: `formatters.py`, `search.py` `render`, `status.py` (оценка объёма); концепция «`fetch_new`», «`get_posts`…»
   Готово, когда: полный набор зелёный | Документация: примеры концепции, `mcp-tools.md`, `app/mcp/guide.md` «Post texts are data» (строки `> ` — текст поста), реестр N30
-- [ ] 4.5 N31: резонанс только по зрелым просмотрам
+- [x] 4.5 N31: резонанс только по зрелым просмотрам
   Файлы: `app/mcp/tools/fetch_new.py`, `app/mcp/formatters.py`, тесты, снапшоты | Что сделать: падающие тесты: `views_updated_at − date` = 3 ч → `views 950 @3h`, без `x`; ≥ 1 дня → `x1.8`; `~x` больше нет. `views_updated_at` в выборке `fetch_new`/`channel_posts`.
   Образец: `tests/test_formatters.py` (`post_head`), `tests/test_fetch_new.py` `test_page_format` | Рецепт: 4
   Читать: `fetch_new.py` (`INFO`, `_block`, `FRESH_AGE`), `formatters.py` `post_head`; концепция «`fetch_new`» (резонанс)
   Готово, когда: тесты и снапшоты зелёные | Документация: концепция, `mcp-tools.md`, `guide.md` «Choosing «главное»» п. 3, реестр N31
-- [ ] 4.6 N32: хвост альбома после отметки
+- [x] 4.6 N32: хвост альбома после отметки
   Файлы: `app/mcp/tools/fetch_new.py`, `tests/test_fetch_new.py` | Что сделать: падающий тест: альбом из 3 частей, `read_until_id` после первой, приходят 2 → один пост с ref первой части, `album continued · 2 photo`, подпись альбома, тексты новых частей. Подпись — запросом по `posts_grouped_idx`.
   Образец: `tests/test_fetch_new.py` `test_page_format` | Рецепт: 4
   Читать: `fetch_new.py` (`FRESH`, `_block`), `formatters.py` `media_of`, `status.py` `POST_KEY`
   Готово, когда: `test_fetch_new.py` зелёный | Документация: концепция «`fetch_new`» (Альбом), `mcp-tools.md`, реестр N32
-- [ ] 4.7 N33: `status` без прохода и «to identify»
+- [x] 4.7 N33: `status` без прохода и «to identify»
   Файлы: `app/mcp/tools/status.py`, `channels.py`, тесты, снапшоты `status_*`, `channels_list` | Что сделать: падающие тесты: пустой `last_pass` → `collector: no pass yet`; 2 неопознанных + 1 опознанный не-участник → `joins: 1 queued · 2 to identify · …`; `channels list` — `to identify`, место в очереди только у опознанных. Затем `QUEUED`/новый фрагмент `TO_IDENTIFY`, `_errors`, `_place`.
   Образец: `tests/test_status.py` `test_joins_line`, `tests/test_channels_tool.py` `test_list_queue_waits` | Рецепт: 4
   Читать: `status.py` (`QUEUED`, `_head`, `_errors`), `channels.py` (`LIST`, `_place`, `_queued`); концепция «`status`», «`channels`»
   Готово, когда: тесты и снапшоты зелёные | Документация: концепция, `mcp-tools.md`, реестр N33
-- [ ] 4.8 N34: нижняя граница `page_chars`
+- [x] 4.8 N34: нижняя граница `page_chars`
   Файлы: `app/common/state.py`, `app/common/errors.py`, `app/mcp/formatters.py` (или место чтения `page_chars`), тесты | Что сделать: падающий тест: `page_chars` = 100 → каждый листающий инструмент отвечает `ERROR server_error: …` (не ответ длиннее предела). `PAGE_MIN`, код `server_error` в `CODES` по «Общим решениям»; проверка в одном месте (помощник чтения `page_chars`).
   Образец: `tests/test_formatters.py` `test_page_cuts_an_oversized_first_block` | Рецепт: 2 (не ключ, а граница — описать), 3 (новый код)
   Читать: `state.py`, `errors.py`, `formatters.py` `Page`; `git grep -n page_chars app/`
@@ -188,27 +188,27 @@ HMAC курсора; страницы для `status`/`channels`/`remember` (в�
 ## Пункт 5. Память
 Результат: `memory_read` листается и называет неизвестные темы; повторы записей и карточек безопасны; ошибки пакета видны в журнале. | Проверка пункта: полный набор и lint.
 
-- [ ] 5.1 N36: `memory_read(skip)`
+- [x] 5.1 N36: `memory_read(skip)`
   Файлы: `app/mcp/tools/memory_read.py`, `tests/test_memory_read.py`, снапшоты `memory_read*`, `tests/test_mcp_transport.py` | Что сделать: падающие тесты: ответ не влез → строка `left N blocks, next: … skip=M`; повтор с `skip=M` даёт следующие блоки, все блоки ровно один раз; `skip<0` → `bad_args`. Удалить `TAIL_MAX`. Аргумент в `EVERY_TOOL`/схеме.
   Образец: `tests/test_memory_read.py` (тест `left`) | Рецепт: 3 (аргумент), 4
   Читать: `memory_read.py` (`render`, `memory_read`), `app/mcp/calllog.py` `TEXT_KEYS`; концепция «`memory_read`»
   Готово, когда: тесты файлов зелёные | Документация: концепция «`memory_read`», `memory.md`, `mcp-tools.md`, `guide.md` (вызов со `skip`), реестр N36 (и N17)
-- [ ] 5.2 N37: неизвестная тема
+- [x] 5.2 N37: неизвестная тема
   Файлы: `app/mcp/tools/memory_read.py`, `remember.py`, `app/mcp/memory_common.py`, тесты | Что сделать: падающий тест: тема «Ставки ЦБ» при существующей «Ставка ЦБ» → `no such topic; similar: Ставка ЦБ`; без похожих — `no such topic`. `SIMILAR` переносится в `memory_common.py`, `remember` использует его же.
   Образец: `tests/test_remember.py` (тест `similar_topic`) | Рецепт: 4
   Читать: `memory_read.py` (`_topic`), `remember.py` (`SIMILAR`, `_topic`), `memory_common.py`
   Готово, когда: `test_memory_read.py`, `test_remember.py` зелёные | Документация: концепция «`memory_read`», `memory.md`, реестр N37
-- [ ] 5.3 N38, N3: повтор карточки; блокировка темы
+- [x] 5.3 N38, N3: повтор карточки; блокировка темы
   Файлы: `app/mcp/tools/memory_rewrite.py`, `tests/test_memory_rewrite.py` | Что сделать: падающие тесты: повтор того же `memory_rewrite(card)` → `OK: card already saved · <канал> · vN`, версий не прибавилось; другой текст со старой версией → `version_conflict`, как раньше. `kind=topic`: строка темы `FOR UPDATE` до сравнения со сводкой (тест: два соединения, второе ждёт и видит `summary already saved`).
   Образец: `tests/test_memory_rewrite.py` (тест `version_conflict`) | Рецепт: 4
   Читать: `memory_rewrite.py` (`_card`, `_topic`, `CARD`, `TOPIC_ID`); концепция «`memory_rewrite`»
   Готово, когда: тест зелёный | Документация: концепция, `memory.md`, `guide.md` (повтор безопасен), реестр N38, N3 (часть)
-- [ ] 5.4 N39, A14, N3: `remember` — savepoint, `ok`, заметки
+- [x] 5.4 N39, A14, N3: `remember` — savepoint, `ok`, заметки
   Файлы: `app/mcp/tools/remember.py`, `app/mcp/calllog.py`, тесты `test_remember.py`, `test_mcp_transport.py` | Что сделать: падающие тесты: ошибка БД во второй записи (подмена) → первая и третья сохранены, строка `2. ERROR server_error: … (<Class>)`; `tool_calls.ok` = false при любой строке `ERROR`; две одинаковые `note` параллельно → одна строка. Затем savepoint на запись (`conn.transaction()`), `ok` по «Общим решениям», `note` — `ON CONFLICT DO NOTHING` по `dossier_note_uq`.
   Образец: `tests/test_remember.py` `test_item_errors`, `tests/test_mcp_transport.py` `test_every_tool_logged` | Рецепт: 7
   Читать: `remember.py` (`save`, `_dossier`, `EXISTS`, `INSERT`), `calllog.py` `logged`; концепция «`remember`»
   Готово, когда: тесты зелёные | Документация: `app/mcp/CLAUDE.md` (Traps о частичном откате), `memory.md`, концепция, реестр N39, A14, N3
-- [ ] 5.5 A13: поля `remember` в схеме
+- [x] 5.5 A13: поля `remember` в схеме
   Файлы: `app/mcp/tools/remember.py`, `tests/test_mcp_transport.py` | Что сделать: тест: `tools/list` — у `items` есть `description` с полями каждого `type` (из `FIELDS`). `items: Annotated[list[dict[str, Any]], Field(description=<из FIELDS>)]` (см. «Допущения»); поведение ошибок не меняется.
   Образец: `tests/test_mcp_transport.py` `test_tools_and_annotations` | Рецепт: 3
   Читать: `remember.py` (`FIELDS`, `remember`), `app/mcp/server.py`

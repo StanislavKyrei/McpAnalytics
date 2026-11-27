@@ -22,6 +22,9 @@ HIDDEN = "hidden"
 INVITE_RE = re.compile(
     r"(?:https?://)?(?:www\.)?(?:t|telegram)\.me/(?:\+|joinchat/)([\w-]+)", re.IGNORECASE
 )
+# `tool_calls.ok` is false if any answer line is an error: a whole-call `ERROR` or a batch item's
+# `<n>. ERROR` (`remember`, `channels` targets; A14).
+ERROR_LINE = re.compile(r"(?m)^(\d+\. )?ERROR")
 
 Tool = Callable[..., Awaitable[str]]
 
@@ -81,7 +84,7 @@ def logged(tool: str) -> Callable[[Tool], Tool]:
     """Turn `async def fn(conn, **args) -> str` into the MCP tool `async def (**args) -> str`.
 
     The wrapper takes a pool connection, runs `fn` in its transaction and adds a `tool_calls`
-    row in the same commit; `ok` = the output does not start with `ERROR`. An exception rolls
+    row in the same commit; `ok` = no output line matches `ERROR_LINE`. An exception rolls
     the tool back, logs `ok=false` and propagates: the SDK answers `isError` with only
     "Error executing tool <name>", psycopg errors included (`tests/test_mcp_transport.py`
     `test_exception_text_hidden`, `test_db_error_text_hidden`).
@@ -105,7 +108,7 @@ def logged(tool: str) -> Callable[[Tool], Tool]:
                     await conn.commit()
                     raise
                 ms = int((time.monotonic() - start) * 1000)
-                await _insert(conn, tool, args, ms, len(out), not out.startswith("ERROR"))
+                await _insert(conn, tool, args, ms, len(out), not ERROR_LINE.search(out))
             return out
 
         # MCP builds the argument schema from the signature: hide `conn`.

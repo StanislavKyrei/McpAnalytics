@@ -1,13 +1,16 @@
 """`memory_rewrite` (`app/mcp/tools/memory_rewrite.py`), kind=card: first write without version,
-rewrites from the read version, `version_conflict`, history by the trigger, `lost refs`, limits.
+rewrites from the read version, a repeat, `version_conflict`, history by the trigger, `lost refs`,
+limits.
 kind=topic: a summary row with `covers_until`, old rows kept, shifts and forecasts never folded,
 `lost refs` against the visible topic, `topic_max`, errors."""
 
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import anyio
 import pytest
 
+from app.common.db import connect
 from app.common.errors import ToolError
 from app.common.state import set_state
 from app.mcp.memory_common import norm_topic, topic_sizes
@@ -59,7 +62,8 @@ async def test_answers(db, snapshot):
     out = [
         await memory_rewrite(db, "card", "econ_x", CARD_V1, head=head),
         await memory_rewrite(db, "card", "@econ_x", CARD_V2, head="Ждёт рецессии.", version=1),
-        await memory_rewrite(db, "card", "econ_x", CARD_V2, version=1),
+        await memory_rewrite(db, "card", "econ_x", CARD_V2, head="Ждёт рецессии.", version=1),
+        await memory_rewrite(db, "card", "econ_x", CARD_V1, version=1),
         await memory_rewrite(db, "card", "_global", "## Сюжеты\n- Ставки мира"),
         await memory_rewrite(db, "card", "econ_x", "x" * 3501, version=2),
     ]
@@ -117,6 +121,33 @@ async def test_version_conflict(db):
     )
     assert await card(db, econ) == (2, "", "v2 text")
     assert await card(db, None) is None
+    assert len(await history(db)) == 1
+
+
+async def test_repeat_card(db):
+    # A repeated call (its answer lost) writes nothing (N38).
+    econ = await channel(db, "econ_x")
+    assert await memory_rewrite(db, "card", "econ_x", CARD_V1, head="h") == (
+        "OK: card saved · econ_x · v1"
+    )
+    assert await memory_rewrite(db, "card", "econ_x", f" {CARD_V1} ", head=" h ") == (
+        "OK: card already saved · econ_x · v1"
+    )
+    await rewrite(db, "card", "econ_x", CARD_V2, version=1)
+    for args in ({"version": 1}, {"version": 2}, {"head": "h", "version": 1}):
+        assert await memory_rewrite(db, "card", "econ_x", CARD_V2, **args) == (
+            "OK: card already saved · econ_x · v2"
+        )
+    # Another text or head, or no version: the old conflict.
+    for text, args in ((CARD_V1, {"version": 1}), (CARD_V2, {"head": "x", "version": 1})):
+        assert await memory_rewrite(db, "card", "econ_x", text, **args) == (
+            "ERROR version_conflict: the card of econ_x is v2, not v1."
+            " Read it with memory_read(card=full) and rewrite it from v2."
+        )
+    assert (await memory_rewrite(db, "card", "econ_x", CARD_V2)).startswith(
+        "ERROR version_conflict: the card of econ_x is v2, no version was passed."
+    )
+    assert await card(db, econ) == (2, "h", CARD_V2)
     assert len(await history(db)) == 1
 
 
@@ -360,3 +391,30 @@ async def test_topic_bad_args(db):
         f"OK: summary already saved · econ_x · Ставка ЦБ · {chars} chars"
     )
     assert await one(db, "SELECT count(*) FROM dossier WHERE kind = 'summary'") == 2
+
+
+async def test_parallel_summary_waits(db_commit):
+    # The topic row is locked before the compare: a parallel repeat waits and sees the first (N3).
+    async with await connect(db_commit) as conn:
+        await fill_topic(conn)
+    waiting = (
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with await connect(db_commit) as first, await connect(db_commit) as second:
+        assert (await summarize(first, "Сводка", "2026-11-02")).startswith("OK: summary saved")
+        async with anyio.create_task_group() as tg:
+            answers = []
+
+            async def repeat() -> None:
+                answers.append(await summarize(second, "Сводка", "2026-11-02"))
+
+            tg.start_soon(repeat)
+            with anyio.fail_after(5):
+                while await one(first, waiting) == 0:
+                    await anyio.sleep(0.05)
+            assert answers == []
+            await first.commit()
+        assert answers[0].startswith("OK: summary already saved · econ_x · Ставка ЦБ")
+        await second.commit()
+        assert await one(first, "SELECT count(*) FROM dossier WHERE kind = 'summary'") == 1

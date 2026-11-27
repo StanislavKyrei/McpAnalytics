@@ -3,7 +3,7 @@
 `get_posts(refs)`: each asked post in full, in the order asked (an album once, all its parts):
 
     [econ_x/4512] 2026-11-24 14:05 · views 12k · forwards 340 · forward of china_w/7701 · edited
-    Full text of the post.
+    > Full text of the post.
       also: rates_y/881, macro_z/90
     left 2: econ_x/4520, rates_y/9. Call get_posts again with these refs
 
@@ -15,7 +15,7 @@ line is there only when the posts do not fit `state.page_chars`.
 `channel_posts(channel, since, until, mode, cursor)`: the channel's posts dated in
 `[since, until)` in msg_id (= time) order, read marks ignored, no ads or deleted posts; a page
 as `fetch_new` (header, channel line with the card head, albums, `also:`, `repost of`,
-resonance), the cursor holds this channel's last msg_id given and the page number.
+resonance), the cursor holds this channel's last msg_id given, the page number and kind `chan`.
 """
 
 from collections import defaultdict
@@ -28,7 +28,7 @@ from psycopg.rows import namedtuple_row
 from app.common.cursor import encode_cursor, read_cursor
 from app.common.dates import local_tz, parse_local
 from app.common.refs import ref_of, resolve_channel, resolve_ref
-from app.common.state import get_state
+from app.common.state import get_page_chars, get_state
 from app.mcp.errors import ToolError, tool_errors
 from app.mcp.formatters import Page, media_of, post_block, post_head, post_text
 from app.mcp.tools.fetch_new import _block, _Channel, _info, _links, _Post
@@ -72,7 +72,8 @@ ORDER BY d.date, d.id
 # `total` = all of them.
 PERIOD = f"""
 WITH sel AS (
-  SELECT p.id, p.dup_of, p.msg_id, p.date, p.text, p.media_kind, p.views, {POST_KEY} AS key
+  SELECT p.id, p.dup_of, p.msg_id, p.date, p.text, p.media_kind, p.views, p.views_updated_at,
+         {POST_KEY} AS key
   FROM posts p
   WHERE p.channel_id = %(cid)s AND p.msg_id > %(mark)s AND NOT p.is_ad AND p.deleted_at IS NULL
     AND (%(since)s::timestamptz IS NULL OR p.date >= %(since)s)
@@ -82,7 +83,8 @@ units AS (
   SELECT key, row_number() OVER (ORDER BY min(msg_id)) AS n, count(*) OVER () AS total
   FROM sel GROUP BY key
 )
-SELECT u.n, u.total, s.id, s.dup_of, s.msg_id, s.date, s.text, s.media_kind, s.views
+SELECT u.n, u.total, s.id, s.dup_of, s.msg_id, s.date, s.text, s.media_kind, s.views,
+       s.views_updated_at
 FROM sel s JOIN units u ON u.key = s.key
 WHERE u.n <= %(quota)s
 ORDER BY u.n, s.msg_id
@@ -145,7 +147,7 @@ async def get_posts(conn: AsyncConnection, refs: list[str]) -> str:
     tz = await local_tz(conn)
     tail = "left {}: {}. Call get_posts again with these refs"
     # Room for the tail is reserved as if it were the page header's cursor.
-    page = Page(await get_state(conn, "page_chars"), tail.format(len(units), ", ".join(units)))
+    page = Page(await get_page_chars(conn), tail.format(len(units), ", ".join(units)))
     rest = list(units)
     for ref, parts in units.items():
         if not page.add(_get_block(parts, also, tz)):
@@ -163,10 +165,10 @@ async def render_channel(
     mode: str = "brief",
     cursor: str | None = None,
 ) -> str:
-    """The `channel_posts` page at the UTC moment `now` (resonance and `~` depend on it)."""
+    """The `channel_posts` page at the UTC moment `now` (the median of resonance depends on it)."""
     mode_chars = await get_state(conn, "mode_chars")
     post_text("", mode, mode_chars)  # an unknown mode fails before any work
-    marks, last_page = read_cursor(cursor)
+    marks, last_page = read_cursor(cursor, "chan")[:2]
     number = last_page + 1
     cid = await resolve_channel(conn, channel)
     if cid is None:
@@ -183,7 +185,7 @@ async def render_channel(
     if start and end and start >= end:
         raise ToolError("bad_args", "since is not before until", "Pass since earlier than until")
 
-    page_chars = await get_state(conn, "page_chars")
+    page_chars = await get_page_chars(conn)
     row = await (
         await conn.execute(
             f"SELECT {NAME}, c.username, c.tg_id FROM channels c WHERE c.id = %s", (cid,)
@@ -208,14 +210,14 @@ async def render_channel(
     await _info(conn, chans, now)
     await _links(conn, chans)
 
-    page = Page(page_chars, encode_cursor({cid: ch.top}, number))
+    page = Page(page_chars, encode_cursor({cid: ch.top}, number, "chan"))
     out = dict(marks)
     for unit in ch.units:
-        block = _block(ch, unit, mode, mode_chars, tz, now)
+        block = _block(ch, unit, mode, mode_chars, tz)
         if not page.add(block if page.posts else f"{ch.line}\n{block}"):
             break
         out[cid] = unit[-1].msg_id
-    return page.render(number, ch.total - page.posts, encode_cursor(out, number))
+    return page.render(number, ch.total - page.posts, encode_cursor(out, number, "chan"))
 
 
 @tool_errors

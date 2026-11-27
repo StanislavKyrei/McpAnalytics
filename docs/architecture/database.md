@@ -71,8 +71,8 @@ Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code 
 | `batch_size` | 100 | messages per history / recheck request | r `poll.py`, `joins.py` |
 | `dup_similarity` | 0.8 | trigram similarity for duplicates | r `dedup.py` |
 | `dup_window_days` | 7 | duplicate search window | r `dedup.py` |
-| `page_chars` | 40000 | max MCP response size (A1) | r `status`, `fetch_new`, `posts`, `search`, `channels`, `memory_read`, `remember`, `guide` |
-| `page_per_channel` | 15 | posts per channel per page | r `fetch_new` |
+| `page_chars` | 40000 | max MCP response size (A1); read only by `state.get_page_chars`: below `PAGE_MIN` (2000, a constant of `state.py`, not a key) every reader answers `ERROR server_error: state.page_chars <N> is below 2000. …` (N34) | r `status`, `fetch_new`, `posts`, `search`, `channels`, `memory_read`, `remember`, `guide` |
+| `page_per_channel` | 15 | posts per channel per round of a page (N28) | r `fetch_new` |
 | `mode_chars` | `{full: 1200, brief: 300, headlines: 120}` | post text cut per mode | r `fetch_new`, `posts`, `status` |
 | `part_chars` | 90000 | budget of one unread part (chars) | r `status` |
 | `parts_max` | 3 | default max number of unread parts (`status` `max_parts`) | r `status` |
@@ -81,7 +81,7 @@ Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code 
 | `topic_soft` | 4500 | topic size that asks for compaction | r `remember`, `memory_read`, `status`, `app/cli/memory.py` |
 | `topic_max` | 6000 | topic limit: `remember` → `topic_full`, `memory_rewrite` kind=topic → `too_long` | r `remember`, `memory_rewrite` |
 | `dossier_channel_max` | 40000 | channel dossier limit | r `remember`, `memory_read`, `status`, `app/cli/memory.py` |
-| `topic_similar` | 0.6 | trigram similarity of a new topic's `norm` to an existing one → `similar_topic` | r `remember` |
+| `topic_similar` | 0.6 | trigram similarity of a new topic's `norm` to an existing one → `similar_topic`; close titles of an unknown topic in `memory_read` | r `remember`, `memory_read` |
 | `entry_max` | 400 | max text of an entry / shift / note, else `too_long` | r `remember` |
 | `dossier_warn` | 36000 | channel dossier size above which `remember` adds `dossier_near_limit` | r `remember` |
 | `forecast_min` | 5 | fewer closed (hit/miss) forecasts → «hit N of M» marked as too little data | r `app/mcp/memory_common.py` `forecast_scores` |

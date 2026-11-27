@@ -49,7 +49,7 @@ async def test_state_guide_overrides_file(db, snapshot):
     assert (await render(db, "digest")).startswith("## digest\n\nRules for «тг: что нового»")
 
 
-async def test_all_pages_by_page_chars(db, snapshot):
+async def test_all_pages_by_page_chars(db, small_pages, snapshot):
     await set_state(db, "guide", OVERRIDE)
     limit = 260
     await set_state(db, "page_chars", limit)

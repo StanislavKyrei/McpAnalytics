@@ -6,7 +6,15 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from app.common.state import DEFAULTS, get_state, set_state
+from app.common.state import DEFAULTS, PAGE_MIN, get_state, set_state
+from app.mcp.tools.channels import channels
+from app.mcp.tools.fetch_new import fetch_new
+from app.mcp.tools.guide import guide
+from app.mcp.tools.memory_read import memory_read
+from app.mcp.tools.posts import channel_posts, get_posts
+from app.mcp.tools.remember import remember
+from app.mcp.tools.search import search
+from app.mcp.tools.status import status
 
 pytestmark = pytest.mark.anyio
 
@@ -294,6 +302,38 @@ async def test_state_defaults_and_set(db):
     assert await get_state(db, "poll_minutes") == 25
     assert await get_state(db, "last_pass") == {"at": "2026-11-24T10:00:00Z", "errors": 0}
     assert await one(db, "SELECT count(*) FROM state WHERE key = 'poll_minutes'") == (1,)
+
+
+TOO_SMALL = (
+    "ERROR server_error: state.page_chars 100 is below 2000. Tell the user to fix it on the server."
+)
+
+
+@pytest.mark.parametrize(
+    "tool, args",
+    [
+        (status, {}),
+        (fetch_new, {}),
+        (get_posts, {"refs": ["chan/1"]}),
+        (channel_posts, {"channel": "chan"}),
+        (search, {"query": "нефть"}),
+        (memory_read, {"channels": ["_global"], "index": True}),
+        (remember, {"items": [{"type": "note", "topic": "Интересы", "text": "x"}]}),
+        (channels, {"action": "list"}),
+        (guide, {}),
+    ],
+)
+async def test_page_chars_below_min_is_server_error(db, tool, args):
+    """N34: a hand-set `page_chars` below `PAGE_MIN` → one error line, nothing written."""
+    await db.execute("UPDATE channels SET status = 'active' WHERE id = %s", (await channel(db),))
+    await post(db, (await one(db, "SELECT id FROM channels"))[0], 1, "нефть")
+    await set_state(db, "page_chars", PAGE_MIN - 1)
+    assert await tool(db, **args) == TOO_SMALL.replace("100", str(PAGE_MIN - 1))
+    await set_state(db, "page_chars", 100)
+    assert await tool(db, **args) == TOO_SMALL
+    assert await one(db, "SELECT count(*) FROM dossier") == (0,)
+    await set_state(db, "page_chars", PAGE_MIN)
+    assert not (await tool(db, **args)).startswith("ERROR")
 
 
 def test_defaults_cover_concept_keys():

@@ -10,7 +10,7 @@ import pytest
 from app.collector.dedup import MATCHES, MERGE, MIN_CHARS, THRESHOLD
 from app.common.state import DEFAULTS
 from app.mcp.tools.channels import LIST
-from app.mcp.tools.fetch_new import FRESH, LINKS
+from app.mcp.tools.fetch_new import CAPTION, FRESH, LINKS
 from app.mcp.tools.mark_read import ADVANCE
 from app.mcp.tools.posts import ALSO
 from app.mcp.tools.search import FRESH_DAYS, FUZZY_BELOW, HEADLINE, SEARCH
@@ -98,6 +98,11 @@ async def test_heavy_queries_skip_seq_scan_on_posts(db):
     sample = await ids(db, "SELECT id FROM posts WHERE dup_of IS NULL ORDER BY id DESC LIMIT 30")
     dups = await ids(db, "SELECT id FROM posts WHERE dup_of IS NOT NULL ORDER BY id DESC LIMIT 5")
     origins = await ids(db, f"SELECT dup_of FROM posts WHERE id = ANY(ARRAY{dups}::bigint[])")
+    cur = await db.execute(
+        "SELECT channel_id, grouped_id, max(msg_id) FROM posts WHERE grouped_id IS NOT NULL"
+        " GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 30"
+    )
+    albums = [list(col) for col in zip(*await cur.fetchall(), strict=True)]
     search = {
         "now": NOW,
         "neg": "",
@@ -110,12 +115,19 @@ async def test_heavy_queries_skip_seq_scan_on_posts(db):
         "offset": 0,
         "headline": HEADLINE,
     }
-    marks = {"reader": READER, "ids": [], "marks": [], "only": None}
+    marks = {"reader": READER, "ids": [], "marks": [], "only": None, "grouped": None}
+    group = await ids(db, "SELECT channel_id FROM channel_groups WHERE grp = 'Экономика'")
     plans = {
-        "status.UNREAD": await plan(db, UNREAD, {"reader": READER} | DEFAULTS["mode_chars"]),
-        "fetch_new.FRESH": await plan(db, FRESH, marks | {"quota": DEFAULTS["page_per_channel"]}),
+        "status.UNREAD": await plan(
+            db, UNREAD, {"reader": READER, "only": None} | DEFAULTS["mode_chars"]
+        ),
+        "fetch_new.FRESH": await plan(db, FRESH, marks),
+        "fetch_new.FRESH group": await plan(db, FRESH, marks | {"only": group}),
         "fetch_new.LINKS": await plan(
             db, LINKS, {"reader": READER, "ids": sample, "origins": origins}
+        ),
+        "fetch_new.CAPTION": await plan(
+            db, CAPTION, {"chans": albums[0], "groups": albums[1], "firsts": albums[2]}
         ),
         "posts.ALSO": await plan(db, ALSO, (sample,)),
         # A rare word (0.2 % of posts) both ways: for a word in ~10 % of posts the fuzzy branch
@@ -130,7 +142,7 @@ async def test_heavy_queries_skip_seq_scan_on_posts(db):
         "mark_read.ADVANCE before": await plan(
             db, ADVANCE, marks | {"before": NOW - timedelta(hours=10)}
         ),
-        "channels.LIST": await plan(db, LIST),
+        "channels.LIST": await plan(db, LIST, {"only": None}),
     }
     await db.execute(THRESHOLD, (str(DEFAULTS["dup_similarity"]),))
     plans["dedup.MATCHES"] = await plan(

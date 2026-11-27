@@ -143,7 +143,7 @@ async def test_pages(db):
     assert (await render(db, NOW, "ничегонетакого")).startswith("found 0 · shown 0 · left 0")
 
 
-async def test_page_chars(db):
+async def test_page_chars(db, small_pages):
     await fill(db)
     await set_state(db, "page_chars", 300)
     out = await render(db, NOW, "ставка")

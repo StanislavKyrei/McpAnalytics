@@ -2,8 +2,10 @@
 
 Post block (`fetch_new`, `channel_posts`, `get_posts`; `get_posts` adds the year and forwards):
     [econ_x/4512] 11-24 14:05 · views 12k x1.8 · photo
-    Post text cut to mode_chars[mode] at a sentence end… [cut, 2340]
+    > Post text cut to mode_chars[mode] at a sentence end… [cut, 2340]
       also: rates_y/881, macro_z/90
+Every text line starts with `> ` (`QUOTE`; an empty one `>`), so a text cannot fake a head,
+a channel line or `also:` (N30).
 Page: `page 1 · 58 posts · 39 120 chars · left 154 · cursor=...` + the blocks, ≤ `page_chars`.
 Write answers: `OK: 27 channels advanced, 212 posts marked read`.
 Formats are fixed by `tests/snapshots/formatters_*.txt` and the concept examples.
@@ -18,6 +20,7 @@ from app.common.dates import show, show_short
 from app.common.errors import ToolError
 
 SEP = " · "
+QUOTE = "> "  # starts every line of a post text (N30)
 # A sentence ends at . ! ? … (closing quotes/brackets allowed) before whitespace, or at a line end.
 SENTENCE_END = re.compile(r"[.!?…]+[\"'»”)\]]*(?=\s)|\n")
 
@@ -45,7 +48,7 @@ def post_head(
     *,
     views: int | None = None,
     ratio: float | None = None,
-    fresh: bool = False,
+    measured_h: int | None = None,
     forwards: int | None = None,
     media: str | None = None,
     notes: Iterable[str] = (),
@@ -53,15 +56,17 @@ def post_head(
 ) -> str:
     """`[econ_x/4512] 11-24 14:05 · views 12k x1.8 · forwards 340 · photo · <notes>`.
 
-    `ratio` = views / channel median (resonance, `x1.8`); `fresh` (post younger than a day)
-    marks it `~x1.8`. `full_date` shows the year (`2026-11-24 14:05`). Parts without a value
-    are left out.
+    `ratio` = views / channel median (resonance, `x1.8`). `measured_h` = the post's age in
+    whole hours when young views were measured: `views 950 @3h` instead of a ratio (N31).
+    `full_date` shows the year (`2026-11-24 14:05`). Parts without a value are left out.
     """
     parts = [f"[{ref}] {(show if full_date else show_short)(date, tz)}"]
     if views is not None:
         views_part = f"views {count(views)}"
-        if ratio is not None:
-            views_part += f" {'~' if fresh else ''}x{ratio:.1f}"
+        if measured_h is not None:
+            views_part += f" @{measured_h}h"
+        elif ratio is not None:
+            views_part += f" x{ratio:.1f}"
         parts.append(views_part)
     if forwards is not None:
         parts.append(f"forwards {count(forwards)}")
@@ -106,11 +111,17 @@ def post_text(text: str, mode: str, mode_chars: dict[str, int]) -> str:
     return cut(text, mode_chars[mode])
 
 
+def quote(text: str) -> str:
+    """Every line of a post text with `QUOTE` (an empty one `>`): a text line can never pass
+    for a post head, a channel line or `also:` (N30)."""
+    return "\n".join(f"{QUOTE}{line}" if line else QUOTE.rstrip() for line in text.split("\n"))
+
+
 def post_block(head: str, text: str = "", also: Sequence[str] = ()) -> str:
-    """Head line, the (already cut) text if any, and `  also: <refs>` for duplicates."""
+    """Head line, the (already cut) text if any, quoted, and `  also: <refs>` for duplicates."""
     lines = [head]
     if text:
-        lines.append(text)
+        lines.append(quote(text))
     if also:
         lines.append(f"  also: {', '.join(also)}")
     return "\n".join(lines)

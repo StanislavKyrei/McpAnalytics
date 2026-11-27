@@ -1,10 +1,11 @@
 """`channels`: list the channels or change one (concept «MCP-сервер» → «`channels`»,
 «Коллектор» → «Состояния канала»).
 
-    channels 3: new 1, active 1, error 1
+    channels 3: new 2, active 1
     #1 econ_x · Экономист · active · member · Экономика · side ru_state · unread 12
-    #2 · new · in queue 1 · join flood until 14:05 · Китай · side cn · unread 0
-    OK: #2 added, place in queue 1, joins left in 24 h: 14 of 15
+    #2 · new · to identify · Китай · side cn · unread 0
+    #6 later_z · new · in queue 1 · join flood until 14:05 · unread 0
+    OK: #2 added, to identify, joins left in 24 h: 14 of 15
     OK: econ_x active → paused
 
 `add` takes one `target` or up to 30 `targets` (a numbered line each); `history_days` goes
@@ -22,7 +23,7 @@ from psycopg import AsyncConnection
 
 from app.common.dates import local_tz, show_day
 from app.common.refs import resolve_channel
-from app.common.state import get_state
+from app.common.state import get_page_chars, get_state
 from app.common.targets import ADD_GROUP, NOTIFY, add_target, parse
 from app.mcp.errors import ToolError, tool_errors
 from app.mcp.formatters import SEP, cut, ok
@@ -34,6 +35,7 @@ from app.mcp.tools.status import (
     READABLE,
     READER,
     REQUESTED,
+    TO_IDENTIFY,
     _at,
     _clock,
 )
@@ -49,10 +51,13 @@ ACTIONS = ("list", "add", *MOVES, "set_groups", "set_side")
 TARGETS_MAX = 30  # concept «Инструменты»: `targets` (1–30)
 HISTORY_DAYS_MAX = 365  # = `channels.history_days` CHECK (migration 004)
 
-# Never selects `invite`: it is a secret. `unread` = the `status` count, 0 unless `READABLE`; the
-# mark is looked up first, so `UNIQUE (channel_id, msg_id)` bounds the scan to the unread range.
+# Never selects `invite`: it is a secret. `unread` = the `status` count (`only` NULL: duplicates of
+# any unread original hidden), 0 unless `READABLE`; the mark is looked up first, so
+# `UNIQUE (channel_id, msg_id)` bounds the scan to the unread range. `waits`: in the join queue
+# (`queued`), not identified yet (`to identify`), else NULL.
 LIST = f"""
-SELECT c.id, c.username, c.title, c.status, c.side, c.error, c.member, {QUEUED},
+SELECT c.id, c.username, c.title, c.status, c.side, c.error, c.member,
+       CASE WHEN {QUEUED} THEN 'queued' WHEN {TO_IDENTIFY} THEN 'to identify' END,
        ARRAY(SELECT grp FROM channel_groups g WHERE g.channel_id = c.id),
        (SELECT count(DISTINCT {POST_KEY}) FROM posts p
         WHERE {READABLE} AND p.channel_id = c.id
@@ -67,7 +72,11 @@ MOVE = """
 UPDATE channels SET status = %(to)s, error = CASE WHEN %(clear)s THEN NULL ELSE error END
 WHERE id = %(id)s
 """
-QUEUE = f"SELECT count(*) FROM channels c WHERE {QUEUED} AND c.id <= %s"
+# One channel: (not identified yet, its place by id among the identified join queue).
+PLACE = f"""
+SELECT {TO_IDENTIFY}, (SELECT count(*) FROM channels c WHERE {QUEUED} AND c.id <= %(id)s)
+FROM channels c WHERE c.id = %(id)s
+"""
 SET_SIDE = "UPDATE channels SET side = %s WHERE id = %s"
 DROP_GROUPS = "DELETE FROM channel_groups WHERE channel_id = %s AND grp <> ALL(%s::text[])"
 
@@ -88,24 +97,26 @@ async def _wait(conn: AsyncConnection, now: datetime, tz: ZoneInfo) -> str:
 
 async def _list(conn: AsyncConnection, now: datetime) -> str:
     tz = await local_tz(conn)
-    rows = await (await conn.execute(LIST)).fetchall()
+    rows = await (await conn.execute(LIST, {"only": None})).fetchall()
     wait = await _wait(conn, now, tz)
     counts = {s: sum(1 for r in rows if r[3] == s) for s in STATUSES}
     by_status = ", ".join(f"{s} {n}" for s, n in counts.items() if n)
     lines = [f"channels {len(rows)}" + (f": {by_status}" if by_status else "")]
     place = 0
-    for cid, username, title, status, side, error, member, queued, groups, unread, last in rows:
+    for cid, username, title, status, side, error, member, waits, groups, unread, last in rows:
         parts = [f"#{cid}" + (f" {username}" if username else "")]
         if title:
             parts.append(title)
         parts.append(status)
         if member:
             parts.append("member")
-        elif queued:
+        elif waits == "queued":
             place += 1
             parts.append(f"in queue {place}")
             if wait:
                 parts.append(wait)
+        elif waits:  # to identify: looked up first, join waits do not hold it (N33)
+            parts.append(waits)
         elif status in ("new", "joining") and error == REQUESTED:
             parts.append("request pending")
         if groups:
@@ -119,13 +130,13 @@ async def _list(conn: AsyncConnection, now: datetime) -> str:
             parts.append(f"error {error}")
         lines.append(SEP.join(parts))
     out = "\n".join(lines)
-    limit = await get_state(conn, "page_chars")
+    limit = await get_page_chars(conn)
     return out if len(out) <= limit else cut(out, limit - len(f" [cut, {len(out)}]"))
 
 
 async def _place(conn: AsyncConnection, channel_id: int) -> str:
-    place = (await (await conn.execute(QUEUE, (channel_id,))).fetchone())[0]
-    return f"place in queue {place}"
+    unknown, place = await (await conn.execute(PLACE, {"id": channel_id})).fetchone()
+    return "to identify" if unknown else f"place in queue {place}"
 
 
 async def _left(conn: AsyncConnection) -> str:

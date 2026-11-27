@@ -8,6 +8,8 @@ from typing import Any
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
+from app.common.errors import ToolError
+
 # Concept «База данных» -> «Ключи state». None = no value until someone writes it.
 DEFAULTS: dict[str, Any] = {
     "poll_minutes": 20,
@@ -48,6 +50,10 @@ DEFAULTS: dict[str, Any] = {
     "guide": None,
 }
 
+# The smallest `page_chars` a page works with (room for the header and a cut block; N34):
+# a check of the hand-set value, not a tunable.
+PAGE_MIN = 2000
+
 
 async def get_state(conn: AsyncConnection, key: str) -> Any:
     """The stored value of `key`, or its default if there is no row."""
@@ -58,6 +64,18 @@ async def get_state(conn: AsyncConnection, key: str) -> Any:
     if key not in DEFAULTS:
         raise KeyError(f"Unknown state key {key!r}. Add it to state.DEFAULTS.")
     return DEFAULTS[key]
+
+
+async def get_page_chars(conn: AsyncConnection) -> int:
+    """`state.page_chars`, read only here; below `PAGE_MIN` → `ToolError(server_error)`."""
+    limit = await get_state(conn, "page_chars")
+    if limit < PAGE_MIN:
+        raise ToolError(
+            "server_error",
+            f"state.page_chars {limit} is below {PAGE_MIN}",
+            "Tell the user to fix it on the server",
+        )
+    return limit
 
 
 async def set_state(conn: AsyncConnection, key: str, value: Any) -> None:

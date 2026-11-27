@@ -7,6 +7,7 @@ Keep this file current: the `/auto` checker and the implementer pick test files 
 - `tests/conftest.py`: per process / xdist worker, temp databases through `TEST_ADMIN_URL`: `test_<worker>_<pid>_tpl` (template, migrated once by `app.common.migrate.migrate()` from `db/migrations/`, never a hand-written schema; nobody connects) and clones of it. The working database is never touched; temp databases are dropped `WITH (FORCE)`.
 - `db`: async `psycopg.AsyncConnection` inside one transaction, rolled back after the test. Async tests: `pytestmark = pytest.mark.anyio` (backend asyncio; no pytest-asyncio).
 - `db_commit`: URL (conninfo string) of a fresh clone, dropped after the test; for code that commits, opens its own connections/pool or uses `LISTEN/NOTIFY`. Runner tests (`tests/test_migrate.py`) use a temp migrations dir with numbers `9xx`.
+- `small_pages`: sets `app.common.state.PAGE_MIN` to 0, so a test may set `page_chars` below 2000 to page a little data (without it every reader answers `server_error`, N34).
 - `snapshot(name, text)`: compares with `tests/snapshots/<name>.txt`; a missing file fails; `UPDATE_SNAPSHOTS=1` rewrites.
 
 ## Modules and test files (all in `tests/`)

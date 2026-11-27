@@ -2,9 +2,9 @@
 
     found 57 · shown 1–20 · left 37 · next offset=20
     [econ_x/4512] 2026-11-24 14:05
-    ЦБ сохранил **ставку** на уровне 21%, а рубль укрепился. Аналитики ждали снижения …
+    > ЦБ сохранил **ставку** на уровне 21%, а рубль укрепился. Аналитики ждали снижения …
     [c/1234567890/45] 2026-10-02 09:30 · Китай вблизи · fuzzy
-    Набиуллина говорит о паузе до весны.
+    > Набиуллина говорит о паузе до весны.
 
 Full text search with `websearch_to_tsquery` ("phrase", `OR`, `-word`) in the `russian`
 configuration: it stems Cyrillic words with the Russian and Latin words with the English
@@ -22,7 +22,7 @@ from psycopg import AsyncConnection
 
 from app.common.dates import local_tz, parse_local
 from app.common.refs import ref_of
-from app.common.state import get_state
+from app.common.state import get_page_chars
 from app.mcp.errors import ToolError, tool_errors
 from app.mcp.formatters import SEP, Page, post_block, post_head
 from app.mcp.tools.fetch_new import _selected
@@ -129,7 +129,7 @@ async def render(
     if start and end and start >= end:
         raise ToolError("bad_args", "since is not before until", "Pass since earlier than until")
 
-    page_chars = await get_state(conn, "page_chars")
+    page_chars = await get_page_chars(conn)
     words, neg = _fuzzy_terms(query)
     args = {
         "query": query,
