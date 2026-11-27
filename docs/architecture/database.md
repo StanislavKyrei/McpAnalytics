@@ -14,13 +14,14 @@ Source: concept «База данных». On a mismatch the code (`db/migration
 | `002_collector.sql` | `channels.joined_at timestamptz` (real joins, rolling 24 h join limit), `channels.old_usernames text[] NOT NULL DEFAULT '{}'` (previous names for old refs) |
 | `003_memory.sql` | unique indexes against memory duplicates: `dossier_ref_uq` on `dossier (COALESCE(channel_id, 0), topic_id, post_id, kind) WHERE post_id IS NOT NULL`, `forecasts_post_statement_uq` on `forecasts (post_id, statement)` |
 | `004_subscription.sql` | `channels.member boolean NOT NULL DEFAULT false` (the account is in the channel), `channels.history_days int` `CHECK 1–365` (per-channel history depth, NULL = `state.history_days`); sets `member = true` for `active` and `paused` rows |
+| `005_review_fixes.sql` | integrity held by the schema (N26, A17): `posts_channel_post_uq` `UNIQUE (channel_id, id)` (target of the memory foreign keys), `posts_dup_of_check` `CHECK (dup_of <> id)`, `posts_dup_idx` on `dup_of` where set (A6); generated `posts.norm` + trigram GIN `posts_norm_trgm_idx` (A5); `dossier_post_channel_fk`, `forecasts_post_channel_fk` `FOREIGN KEY (channel_id, post_id) REFERENCES posts (channel_id, id)`; `forecasts_closed_check` `CHECK ((status = 'open') = (closed_at IS NULL))`; unique `dossier_note_uq` on `dossier (topic_id, text) WHERE kind = 'note'`; unique `channels_invite_uq` on `invite` where set; drops `cards_text_check`, `cards_head_check` (A15); trigger `read_state_forward_trg` (`BEFORE UPDATE`, `read_state_forward()`) |
 
 ## Tables
-- `channels` — one row per source. `status` ∈ `new, joining, active, paused, archived, error` (`CHECK`); `username` unique case-insensitively (`channels_username_uq` on `lower(username)`, NULLs allowed); `tg_id` unique. `invite` is a secret: never returned by MCP, never logged. `last_collected_id` only grows. `joined_at` is set only on a real join (002). `old_usernames` holds replaced usernames, each once, a case-only change is not a rename (002); filled at identification (`Joiner._save`) and by the channels check once per `recheck_hours` (`recheck.check_channels`, `active`/`paused` only), so a rename shows up within `recheck_hours`. `member` = the account is in the channel, default `false`; `history_days` = history depth of this channel, NULL = `state.history_days`, `CHECK (history_days BETWEEN 1 AND 365)` (004).
+- `channels` — one row per source. `status` ∈ `new, joining, active, paused, archived, error` (`CHECK`); `username` unique case-insensitively (`channels_username_uq` on `lower(username)`, NULLs allowed); `tg_id` unique. `invite` is a secret: never returned by MCP, never logged. `last_collected_id` only grows. `invite` is unique where set (`channels_invite_uq`, 005). `joined_at` is set only on a real join (002). `old_usernames` holds replaced usernames, each once, a case-only change is not a rename (002); filled at identification (`Joiner._save`) and by the channels check once per `recheck_hours` (`recheck.check_channels`, `active`/`paused` only), so a rename shows up within `recheck_hours`. `member` = the account is in the channel, default `false`; `history_days` = history depth of this channel, NULL = `state.history_days`, `CHECK (history_days BETWEEN 1 AND 365)` (004). `last_polled_at` = the last successful collect of an `active` channel (`poll.py` `POLLED`); on a `new`/`joining` row it is the time of the last answered invite check (`joins.py` `CHECKED`): a row with «заявка подана, ждём одобрения» is checked again only `recheck_hours` later (N24); other statuses do not use it.
 - `channel_groups (channel_id, grp)` — group membership, PK on both.
 - `readers (id, name)` — one row `(1, 'owner')` inserted by `001`.
-- `read_state (reader_id, channel_id, read_until_id)` — read mark; `read_until_id` only moves forward (`mark_read` `ADVANCE`, `joins.py` `READ_ALL`).
-- `posts` — natural key `UNIQUE (channel_id, msg_id)` (upsert target). `tsv` is generated: `to_tsvector('russian', text) || to_tsvector('english', text)`, recomputed on every text change. Indexes: `tsv` GIN, `text` trigram GIN, `(channel_id, date)`, albums `(channel_id, grouped_id)`, forwards `(fwd_from_chat_id, fwd_from_msg_id)`; `search.py` `SEARCH` bypasses both text indexes (A4), `dup_of` has no index (A6), `tsv` has no Ukrainian (A21). `dup_of` → original post; `edited_at`, `deleted_at` are set by `recheck.py`; `deleted_at` keeps the text.
+- `read_state (reader_id, channel_id, read_until_id)` — read mark; `read_until_id` only moves forward: the writers compare (`mark_read` `ADVANCE`, `joins.py` `READ_ALL`) and the trigger `read_state_forward_trg` (005) keeps `GREATEST(OLD, NEW)` on any UPDATE, so a lower value is silently ignored.
+- `posts` — natural key `UNIQUE (channel_id, msg_id)` (upsert target); `UNIQUE (channel_id, id)` (`posts_channel_post_uq`, 005) is the target of the memory foreign keys. `tsv` is generated: `to_tsvector('russian', text) || to_tsvector('english', text)`, recomputed on every text change. `norm` is generated (005): the text without links, hashtags and emoji, whitespace collapsed (values fixed by `tests/test_schema.py` `test_posts_norm`); `dedup.py` `MATCHES` compares it with `%` through `posts_norm_trgm_idx`. Indexes: `tsv` GIN, `text` trigram GIN, `norm` trigram GIN (`posts_norm_trgm_idx`), `(channel_id, date)`, albums `(channel_id, grouped_id)`, forwards `(fwd_from_chat_id, fwd_from_msg_id)`, `dup_of` where set (`posts_dup_idx`); `search.py` `SEARCH` reads `tsv` GIN (exact) and `text` trigram GIN (fuzzy), `tsv` has no Ukrainian (A21). `dup_of` → original post, never the post itself (`posts_dup_of_check`); `edited_at`, `deleted_at` are set by `recheck.py`; `deleted_at` keeps the text.
 
 ### Collector writes (`app/collector/store.py`)
 Each function takes a connection; the caller owns the transaction.
@@ -28,18 +29,19 @@ Each function takes a connection; the caller owns the transaction.
 - `advance_collected(conn, channel_id, msg_id)`: `last_collected_id = GREATEST(…)`.
 - `set_channel_error(conn, channel_id, error, status=None)`: writes `error` (`None` clears), `status` only if given. Text = fixed text or class name, never an invite hash.
 - `update_username(conn, channel_id, username)`: the replaced name is appended to `old_usernames` unless it is already there or only the case changed.
-- `write_last_pass(conn, at, new_posts, errors, fatal=None)`: `state.last_pass`, `at` converted to UTC; `fatal` (class name of a failed session probe) adds the key `fatal`.
+- `write_last_pass(conn, at, new_posts, errors, fatal=None, net=False)`: `state.last_pass`, `at` converted to UTC; `fatal` (class name of a failed connect or session probe) adds the key `fatal`; with `net` (a network error) also `net: true`.
 
 ### Memory
-- `cards (channel_id NULL = _global, text ≤ 3500, head ≤ 800, version)` — one card per channel and one `_global` (`cards_channel_uq` on `COALESCE(channel_id, 0)`). `memory_rewrite` updates only with the read `version`; `app/cli/memory.py` `card-restore` writes `version + 1` without a check. Length `CHECK`s repeat `card_max`/`head_max` (A15).
+- `cards (channel_id NULL = _global, text, head, version)` — one card per channel and one `_global` (`cards_channel_uq` on `COALESCE(channel_id, 0)`). `memory_rewrite` updates only with the read `version`; `app/cli/memory.py` `card-restore` writes `version + 1` without a check. Lengths are limited only by `state.card_max`/`head_max` in `memory_rewrite` (the `CHECK`s were dropped in 005).
 - `card_history` — trigger `cards_history_trg` (`BEFORE UPDATE ON cards`, function `card_history_keep()`) copies the old row (`channel_id, version, text, head`) on every UPDATE.
 - `topics (title, norm UNIQUE)` — `norm`: lower, ё→е, no punctuation; trigram GIN on `norm` for similar-topic lookup.
 - `dossier (channel_id NULL = _global, topic_id, kind, date, text, post_id, covers_until, revoked_at)`; `kind` ∈ `entry, shift, summary, note`. `CHECK`s:
   - in a channel every non-summary row has `post_id`;
   - `covers_until` is set exactly for `summary`;
   - `note` (the reader's own words) only in `_global`.
-  Index `(COALESCE(channel_id, 0), topic_id, date)`; unique `dossier_ref_uq` (003) on `(COALESCE(channel_id, 0), topic_id, post_id, kind)` where `post_id` is set: a repeated entry (channel + topic + ref + kind) is no duplicate. Reading rules and sizes: `memory.md`.
-- `forecasts (channel_id, post_id NOT NULL, made_at, deadline, deadline_estimated, statement ≤ 400, status, outcome_note, outcome_url, closed_at)`; `status` ∈ `open, hit, miss, unclear`; partial index on `deadline` for open ones; unique `forecasts_post_statement_uq` (003) on `(post_id, statement)`.
+  Foreign key `dossier_post_channel_fk` (005): `(channel_id, post_id)` → `posts (channel_id, id)`, so a channel row references a post of that channel; `_global` rows (`channel_id` NULL) take any post.
+  Index `(COALESCE(channel_id, 0), topic_id, date)`; unique `dossier_ref_uq` (003) on `(COALESCE(channel_id, 0), topic_id, post_id, kind)` where `post_id` is set: a repeated entry (channel + topic + ref + kind) is no duplicate; unique `dossier_note_uq` (005) on `(topic_id, text)` of notes: a note text is stored once per topic. Reading rules and sizes: `memory.md`.
+- `forecasts (channel_id, post_id NOT NULL, made_at, deadline, deadline_estimated, statement ≤ 400, status, outcome_note, outcome_url, closed_at)`; `status` ∈ `open, hit, miss, unclear`; partial index on `deadline` for open ones; unique `forecasts_post_statement_uq` (003) on `(post_id, statement)`; `forecasts_post_channel_fk` (005): the post is of the forecast's channel; `forecasts_closed_check` (005): `open` ⇔ `closed_at` NULL (`remember` outcome sets both).
 
 ### Service
 - `digests (reader_id, scope, posts_count, text)` — saved by `mark_read`; `scope` = its `scope` argument (a part's label, `часть 1/3 · Экономика`), else the group, else `all`; the same text is not saved twice.
@@ -55,7 +57,7 @@ Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code 
 |---|---|---|---|
 | `poll_minutes` | 20 | collector pass period | r `poll.py` |
 | `history_days` | 30 | history loaded for a new channel unless `channels.history_days` is set | r `joins.py` |
-| `recheck_hours` | 6 | recheck period | r `recheck.py` |
+| `recheck_hours` | 6 | recheck period; also the least interval between invite checks of a pending join request (N24) | r `recheck.py`, `joins.py` |
 | `recheck_days` | 3 | how old posts are rechecked | r `recheck.py` |
 | `join_per_day` | 15 | joins per rolling 24 h | r `joins.py`, `channels`, `status` |
 | `join_per_pass` | 1 | joins per collector pass | r `joins.py`, `channels` (`targets` answer) |
@@ -69,22 +71,22 @@ Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code 
 | `batch_size` | 100 | messages per history / recheck request | r `poll.py`, `joins.py` |
 | `dup_similarity` | 0.8 | trigram similarity for duplicates | r `dedup.py` |
 | `dup_window_days` | 7 | duplicate search window | r `dedup.py` |
-| `page_chars` | 40000 | max MCP response size (A1) | r `status`, `fetch_new`, `posts`, `search`, `channels`, `memory_read`, `remember`, `guide` |
-| `page_per_channel` | 15 | posts per channel per page | r `fetch_new` |
+| `page_chars` | 40000 | max MCP response size (A1); read only by `state.get_page_chars`: below `PAGE_MIN` (2000, a constant of `state.py`, not a key) every reader answers `ERROR server_error: state.page_chars <N> is below 2000. …` (N34) | r `status`, `fetch_new`, `posts`, `search`, `channels`, `memory_read`, `remember`, `guide` |
+| `page_per_channel` | 15 | posts per channel per round of a page (N28) | r `fetch_new` |
 | `mode_chars` | `{full: 1200, brief: 300, headlines: 120}` | post text cut per mode | r `fetch_new`, `posts`, `status` |
 | `part_chars` | 90000 | budget of one unread part (chars) | r `status` |
 | `parts_max` | 3 | default max number of unread parts (`status` `max_parts`) | r `status` |
-| `card_max` | 3500 | card length, else `too_long`; repeats a DB `CHECK` (A15) | r `memory_rewrite` |
-| `head_max` | 800 | card head length, else `too_long`; repeats a DB `CHECK` (A15) | r `memory_rewrite` |
+| `card_max` | 3500 | card length, else `too_long`; the only limit (no DB `CHECK`) | r `memory_rewrite` |
+| `head_max` | 800 | card head length, else `too_long`; the only limit (no DB `CHECK`) | r `memory_rewrite` |
 | `topic_soft` | 4500 | topic size that asks for compaction | r `remember`, `memory_read`, `status`, `app/cli/memory.py` |
 | `topic_max` | 6000 | topic limit: `remember` → `topic_full`, `memory_rewrite` kind=topic → `too_long` | r `remember`, `memory_rewrite` |
 | `dossier_channel_max` | 40000 | channel dossier limit | r `remember`, `memory_read`, `status`, `app/cli/memory.py` |
-| `topic_similar` | 0.6 | trigram similarity of a new topic's `norm` to an existing one → `similar_topic` | r `remember` |
+| `topic_similar` | 0.6 | trigram similarity of a new topic's `norm` to an existing one → `similar_topic`; close titles of an unknown topic in `memory_read` | r `remember`, `memory_read` |
 | `entry_max` | 400 | max text of an entry / shift / note, else `too_long` | r `remember` |
 | `dossier_warn` | 36000 | channel dossier size above which `remember` adds `dossier_near_limit` | r `remember` |
 | `forecast_min` | 5 | fewer closed (hit/miss) forecasts → «hit N of M» marked as too little data | r `app/mcp/memory_common.py` `forecast_scores` |
 | `timezone` | `Asia/Tbilisi` | display timezone | r `app/common/dates.py` `local_tz` |
-| `last_pass` | — | last pass `{at: ISO 8601 UTC, new_posts, errors: {channel: text}}`; a failed pass (session probe) `{at, new_posts: 0, errors: {}, fatal: <ClassName>}` | w `store.py` `write_last_pass`; r `health.py`, `status` |
+| `last_pass` | — | last pass `{at: ISO 8601 UTC, new_posts, errors: {channel: text}}`; a failed pass (connect or session probe) `{at, new_posts: 0, errors: {}, fatal: <ClassName>}`, plus `net: true` if Telegram was unreachable (`OSError`, `TimeoutError`) | w `store.py` `write_last_pass`; r `health.py`, `status` |
 | `last_recheck_at` | — | ISO 8601 UTC start of the last finished recheck; due again after `recheck_hours` | r/w `recheck.py` |
 | `pass_stale_min` | 60 | `last_pass` older than this (minutes) → unhealthy | r `health.py`, `status` |
 | `backup_pulled_at` | — | ISO 8601 UTC of the last backup pull to the PC | w `ops/pull-backup.sh` (`psql` over SSH); r `status` |

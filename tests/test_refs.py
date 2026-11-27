@@ -166,10 +166,56 @@ def test_cursor_round_trip():
 def test_cursor_page():
     cursor = encode_cursor({3: 881}, page=4)
     assert base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)) == b'{"3":881,"p":4}'
-    assert read_cursor(cursor) == ({3: 881}, 4)
+    assert read_cursor(cursor)[:2] == ({3: 881}, 4)
     assert decode_cursor(cursor) == {3: 881}
-    assert read_cursor(encode_cursor({3: 881})) == ({3: 881}, 1)  # an old cursor: page 1
-    assert read_cursor(None) == ({}, 0) and read_cursor(encode_cursor({}, page=1)) == ({}, 1)
+    assert read_cursor(encode_cursor({3: 881}))[:2] == ({3: 881}, 1)  # an old cursor: page 1
+    assert read_cursor(None)[:2] == ({}, 0)
+    assert read_cursor(encode_cursor({}, page=1))[:2] == ({}, 1)
+
+
+def raw_of(cursor: str) -> bytes:
+    return base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+
+
+def test_cursor_kind_and_filter():
+    """N29: the kind (`new` = fetch_new, `chan` = channel_posts) and fetch_new's filter."""
+    cursor = encode_cursor({3: 881}, 2, kind="new", group="Китай")
+    assert raw_of(cursor) == '{"3":881,"p":2,"k":"new","g":"Китай"}'.encode()
+    assert read_cursor(cursor, "new") == ({3: 881}, 2, "new", "Китай", None)
+    cursor = encode_cursor({3: 881}, 1, kind="new", channels=[12, 3])
+    assert raw_of(cursor) == b'{"3":881,"p":1,"k":"new","c":[3,12]}'
+    assert read_cursor(cursor) == ({3: 881}, 1, "new", None, [3, 12])
+    assert read_cursor(encode_cursor({3: 5}, 1, kind="new", channels=[])).channels == []
+    cursor = encode_cursor({3: 881}, 1, kind="chan")
+    assert raw_of(cursor) == b'{"3":881,"p":1,"k":"chan"}'
+    assert read_cursor(cursor, "chan") == ({3: 881}, 1, "chan", None, None)
+    old = encode_cursor({3: 881}, 1)  # issued before P5: no kind, accepted by every reader
+    for kind in (None, "new", "chan"):
+        assert read_cursor(old, kind) == ({3: 881}, 1, None, None, None)
+    assert read_cursor(None, "new") == ({}, 0, None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("cursor", "kind", "error"),
+    [
+        (
+            encode_cursor({3: 881}, 1, kind="chan"),
+            "new",
+            "ERROR bad_cursor: the cursor is of channel_posts. "
+            "Pass the cursor of the last fetch_new page.",
+        ),
+        (
+            encode_cursor({3: 881}, 1, kind="new"),
+            "chan",
+            "ERROR bad_cursor: the cursor is of fetch_new. "
+            "Pass the cursor of the last channel_posts page of this channel, or omit it.",
+        ),
+    ],
+)
+def test_cursor_of_another_kind(cursor, kind, error):
+    with pytest.raises(ToolError) as info:
+        read_cursor(cursor, kind)
+    assert error_of(info) == error
 
 
 def b64(raw: bytes) -> str:
@@ -191,6 +237,17 @@ def b64(raw: bytes) -> str:
         b64(b'{"12": true}'),
         b64(b'{"12": 1, "q": 2}'),
         b64(b'{"p": "2"}'),
+        b64(b'{"12": 1, "k": "old"}'),
+        b64(b'{"12": 1, "k": 1}'),
+        b64(b'{"12": 1, "k": ["new"]}'),
+        b64(b'{"12": 1, "k": "new", "g": 5}'),
+        b64(b'{"12": 1, "k": "new", "g": " "}'),
+        b64(b'{"12": 1, "k": "new", "c": 12}'),
+        b64(b'{"12": 1, "k": "new", "c": ["12"]}'),
+        b64(b'{"12": 1, "k": "new", "c": [-1]}'),
+        b64(b'{"12": 1, "k": "new", "g": "x", "c": [12]}'),
+        b64(b'{"12": 1, "k": "chan", "c": [12]}'),
+        b64(b'{"12": 1, "g": "x"}'),
     ],
 )
 def test_bad_cursor(cursor):

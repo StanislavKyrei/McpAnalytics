@@ -2,7 +2,10 @@
 
 Lives in `app/common` so the ref, cursor and date helpers can raise it without importing
 `app/mcp`; `app/mcp/errors.py` reuses it. Codes: concept «MCP-сервер» -> «Общие правила».
+`trace`: a crash for the log without the exception text (no secrets or foreign data).
 """
+
+import traceback
 
 CODES = frozenset(
     {
@@ -16,6 +19,7 @@ CODES = frozenset(
         "bad_cursor",
         "bad_args",
         "limit",
+        "server_error",
     }
 )
 
@@ -28,3 +32,8 @@ class ToolError(Exception):
             raise ValueError(f"Unknown tool error code {code!r}. Add it to the concept and CODES.")
         self.code = code
         super().__init__(f"ERROR {code}: {what.rstrip('.')}. {todo.rstrip('.')}.")
+
+
+def trace(e: BaseException) -> str:
+    """Class name and stack frames of `e`; never its text or its chained causes."""
+    return type(e).__name__ + "\n" + "".join(traceback.format_tb(e.__traceback__))

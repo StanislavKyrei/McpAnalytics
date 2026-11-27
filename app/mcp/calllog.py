@@ -2,6 +2,7 @@
 
 import functools
 import inspect
+import logging
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -10,18 +11,29 @@ from typing import Any
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
-from app.common.targets import parse
+from app.common.errors import trace
+from app.common.targets import HASH, parse
+
+log = logging.getLogger(__name__)
 
 # Argument keys holding memory or digest texts: never stored in `tool_calls.args`.
 TEXT_KEYS = frozenset({"text", "digest", "head", "statement", "note"})
 # `channels(target=..., targets=[...])` may hold invite links (secrets): each is stored only
 # if it is a username.
 HIDDEN = "hidden"
-# An invite link anywhere in a string argument (`channel`, `channels`, a query, ...): the hash
-# (group 1) is a secret and is stored as `<hidden>` (N14). Same link forms as `targets.LINK`.
+# An invite anywhere in a string argument (`channel`, `channels`, a query, ...): the hash
+# (group 1, `targets.HASH`) is a secret and is stored as `<hidden>` (N14). Forms: the links of
+# `targets.LINK`, `tg://join?invite=HASH` and the short `+HASH` of `targets.invite_hash` at the
+# start or after whitespace with a letter in it (N40: `C++`, `+7 999` stay).
 INVITE_RE = re.compile(
-    r"(?:https?://)?(?:www\.)?(?:t|telegram)\.me/(?:\+|joinchat/)([\w-]+)", re.IGNORECASE
+    r"(?:(?:https?://)?(?:www\.)?(?:t|telegram)\.me/(?:\+|joinchat/)"
+    r"|tg://join\?invite="
+    rf"|(?:^|(?<=\s))\+(?=[A-Za-z0-9_-]*[A-Za-z]))({HASH.pattern})",
+    re.IGNORECASE,
 )
+# `tool_calls.ok` is false if any answer line is an error: a whole-call `ERROR` or a batch item's
+# `<n>. ERROR` (`remember`, `channels` targets; A14).
+ERROR_LINE = re.compile(r"(?m)^(\d+\. )?ERROR")
 
 Tool = Callable[..., Awaitable[str]]
 
@@ -81,10 +93,12 @@ def logged(tool: str) -> Callable[[Tool], Tool]:
     """Turn `async def fn(conn, **args) -> str` into the MCP tool `async def (**args) -> str`.
 
     The wrapper takes a pool connection, runs `fn` in its transaction and adds a `tool_calls`
-    row in the same commit; `ok` = the output does not start with `ERROR`. An exception rolls
-    the tool back, logs `ok=false` and propagates: the SDK answers `isError` with only
-    "Error executing tool <name>", psycopg errors included (`tests/test_mcp_transport.py`
-    `test_exception_text_hidden`, `test_db_error_text_hidden`).
+    row in the same commit; `ok` = no output line matches `ERROR_LINE`. An exception rolls
+    the tool back, logs `ok=false`, goes to the server log as `tool <name> failed: ` + `trace`
+    (class and frames, never its text: psycopg `DETAIL` holds row values) and is replaced by
+    `RuntimeError("<name> failed (<Class>)")` without a cause, which the SDK logs and answers
+    `isError` with only "Error executing tool <name>" (N19; `tests/test_mcp_transport.py`
+    `test_exception_text_hidden`, `test_db_error_text_hidden`, `test_db_error_not_in_log`).
     """
 
     def wrap(fn: Tool) -> Tool:
@@ -98,14 +112,15 @@ def logged(tool: str) -> Callable[[Tool], Tool]:
                 start = time.monotonic()
                 try:
                     out = await fn(conn, **args)
-                except Exception:
+                except Exception as e:
                     ms = int((time.monotonic() - start) * 1000)
                     await conn.rollback()
                     await _insert(conn, tool, args, ms, None, False)
                     await conn.commit()
-                    raise
+                    log.error("tool %s failed: %s", tool, trace(e))
+                    raise RuntimeError(f"{tool} failed ({type(e).__name__})") from None
                 ms = int((time.monotonic() - start) * 1000)
-                await _insert(conn, tool, args, ms, len(out), not out.startswith("ERROR"))
+                await _insert(conn, tool, args, ms, len(out), not ERROR_LINE.search(out))
             return out
 
         # MCP builds the argument schema from the signature: hide `conn`.

@@ -29,6 +29,8 @@ async def test_fresh_pass_is_healthy_stale_is_not(db):
 async def test_failed_pass_is_unhealthy(db):
     await write_last_pass(db, NOW - timedelta(minutes=1), 0, {}, fatal="AuthKeyUnregisteredError")
     assert await check(db, NOW) == (False, "last pass failed: AuthKeyUnregisteredError")
+    await write_last_pass(db, NOW - timedelta(minutes=1), 0, {}, fatal="OSError", net=True)
+    assert await check(db, NOW) == (False, "last pass failed: OSError")
 
 
 async def test_limit_comes_from_state(db):

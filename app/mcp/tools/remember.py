@@ -9,8 +9,9 @@
     6. OK: outcome saved · econ_x · #9 · hit · hit 3 of 7
     7. ERROR ref_wrong_channel: rates_y/881 is a post of rates_y, not of econ_x. Write …
 
-A line per item, in the order given; each item is checked and written alone, so an error in one
-leaves the others. Every check of an item runs before its writes (a new topic row too).
+A line per item, in the order given; each item is checked and written alone in its own savepoint,
+so an error in one leaves the others; a DB error of one item → `N. ERROR server_error: … (<Class>)`
+(N39). Every check of an item runs before its writes (a new topic row too).
 `entry` / `shift` (`channel`, `topic`, `text`, `ref`, `new_topic`?) go into a dossier topic,
 dated by the local day of the post; the ref must be a stored post of that channel (`_global`:
 of any channel). `note` (`topic`, `text`, `new_topic`?, `channel` only `_global`) = the reader's
@@ -24,14 +25,16 @@ forecast; the same outcome again writes nothing, another one is refused.
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Annotated, Any
 from zoneinfo import ZoneInfo
 
+import psycopg
 from psycopg import AsyncConnection
+from pydantic import Field
 
 from app.common.dates import local_tz, parse_local
 from app.common.refs import GLOBAL, ref_of, resolve_channel, resolve_ref
-from app.common.state import get_state
+from app.common.state import get_page_chars, get_state
 from app.mcp.errors import ToolError, tool_errors
 from app.mcp.formatters import SEP, cut, ok, spaced
 from app.mcp.memory_common import (
@@ -39,6 +42,7 @@ from app.mcp.memory_common import (
     forecast_scores,
     norm_topic,
     score_text,
+    similar_titles,
     topic_sizes,
     virtual_topic,
 )
@@ -54,6 +58,13 @@ FIELDS = {
     "forecast": {"channel", "statement", "deadline", "deadline_estimated", "ref"},
     "outcome": {"forecast_id", "status", "note", "source_url"},
 }
+# The `items` schema text for `tools/list` (A13): the SDK sees plain dicts, so one bad item
+# is refused by `_item` alone and never fails the whole call.
+ITEMS_DESCRIPTION = (
+    f"1-{ITEMS_MAX} dicts: type and its fields. "
+    + "; ".join(f"{kind}: {', '.join(sorted(keys))}" for kind, keys in FIELDS.items())
+    + ". Optional: new_topic, deadline_estimated, source_url; note channel only _global."
+)
 STATEMENT_MAX = 400  # the CHECK on `forecasts.statement` (concept «База данных»)
 OUTCOMES = ("hit", "miss", "unclear")
 
@@ -66,12 +77,8 @@ FROM channels c LEFT JOIN posts p ON p.channel_id = c.id AND p.msg_id = %s
 WHERE c.id = %s
 """
 
-SIMILAR = """
-SELECT title FROM topics WHERE similarity(norm, %(n)s) >= %(min)s
-ORDER BY similarity(norm, %(n)s) DESC, title
-"""
-
-# A repeat: the same channel, topic, type and post (`dossier_ref_uq`); a note: the same text.
+# A repeat: the same channel, topic, type and post (`dossier_ref_uq`); a note: the same topic and
+# text (`dossier_note_uq`).
 EXISTS = """
 SELECT EXISTS (
   SELECT 1 FROM dossier
@@ -81,6 +88,8 @@ SELECT EXISTS (
 )
 """
 
+# No conflict target: `dossier_ref_uq` and `dossier_note_uq` are both arbiters, so a parallel
+# same entry, shift or note waits for the other call and inserts nothing (N3).
 INSERT = """
 INSERT INTO dossier (channel_id, topic_id, kind, date, text, post_id)
 VALUES (%(cid)s, %(topic)s, %(kind)s, %(day)s, %(text)s, %(post)s)
@@ -178,8 +187,7 @@ async def _topic(
     if row := await cur.fetchone():
         return row[0], row[1]
     if not new:
-        cur = await conn.execute(SIMILAR, {"n": norm, "min": similar})
-        if close := [row[0] for row in await cur.fetchall()]:
+        if close := await similar_titles(conn, title, similar):
             raise ToolError(
                 "similar_topic",
                 f'no topic "{title}", similar: {", ".join(close)}',
@@ -386,21 +394,35 @@ async def save(conn: AsyncConnection, items: list[dict[str, Any]], now: datetime
         raise ToolError(
             "bad_args", f"items has {len(items)} entries", f"Pass 1 to {ITEMS_MAX} items"
         )
+    limit = await get_page_chars(conn)  # a bad value fails before any write
     lim = await _limits(conn, now)
     lines = []
     for n, item in enumerate(items, 1):
         try:
-            line = await _item(conn, item, lim)
+            # A savepoint (the reads above opened the transaction): a failed item leaves nothing.
+            async with conn.transaction():
+                line = await _item(conn, item, lim)
         except ToolError as error:
             line = str(error)
+        except psycopg.Error as error:  # N39: only this item is lost; class name only
+            line = str(
+                ToolError(
+                    "server_error",
+                    f"item failed on the server ({type(error).__name__})",
+                    "Retry it once",
+                )
+            )
         lines.append(f"{n}. {line}")
-    out, limit = "\n".join(lines), await get_state(conn, "page_chars")
+    out = "\n".join(lines)
     # Only echoed topic titles could make it long; cut so that ` [cut, N]` fits too.
     return out if len(out) <= limit else cut(out, limit - len(f" [cut, {len(out)}]"))
 
 
 @tool_errors
-async def remember(conn: AsyncConnection, items: list[dict[str, Any]]) -> str:
+async def remember(
+    conn: AsyncConnection,
+    items: Annotated[list[dict[str, Any]], Field(description=ITEMS_DESCRIPTION)],
+) -> str:
     """Save 1-50 memory items, a line each: entry/shift/forecast = the channel author's words
     with a ref to its post; note = the user's words (_global); outcome closes a forecast."""
     return await save(conn, items, datetime.now(UTC))

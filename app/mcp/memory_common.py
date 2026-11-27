@@ -36,6 +36,20 @@ def virtual_topic(title: str) -> str | None:
     return VIRTUAL.get(norm_topic(title))
 
 
+SIMILAR = """
+SELECT title FROM topics WHERE similarity(norm, %(n)s) >= %(min)s
+ORDER BY similarity(norm, %(n)s) DESC, title
+"""
+
+
+async def similar_titles(conn: AsyncConnection, title: str, least: float) -> list[str]:
+    """Titles of the stored topics whose norm has trigram similarity ≥ `least`
+    (`state.topic_similar`) with the norm of `title`, most similar first (`remember`
+    `similar_topic`, `memory_read` `no such topic`)."""
+    cur = await conn.execute(SIMILAR, {"n": norm_topic(title), "min": least})
+    return [row[0] for row in await cur.fetchall()]
+
+
 @dataclass(frozen=True)
 class TopicSize:
     topic_id: int

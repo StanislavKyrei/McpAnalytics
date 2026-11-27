@@ -84,11 +84,13 @@ def test_post_head_snapshot(snapshot):
             ratio=1.0,
             notes=["repost of china_w/7701 (already read)"],
         ),
-        post_head("c/1234567890/45", AT, TBILISI, views=640, ratio=2.06, fresh=True),
+        post_head("c/1234567890/45", AT, TBILISI, views=640, ratio=2.06, measured_h=3),
         post_head("rates_y/881", AT, TBILISI, views=1500),
         post_head("macro_z/90", AT, TBILISI, media="video", notes=["edited", "deleted"]),
     ]
     assert lines[0] == "[econ_x/4512] 11-24 14:05 · views 12k x1.8 · photo"
+    # Views measured on a young post: their age, never a ratio (N31).
+    assert lines[2] == "[c/1234567890/45] 11-24 14:05 · views 640 @3h"
     snapshot("formatters_post_head", "\n".join(lines) + "\n")
 
 
@@ -131,6 +133,20 @@ def test_cut_text_fits_limit(limit):
     assert len(out.rsplit(" [cut, ", 1)[0]) <= limit
 
 
+def test_post_block_quotes_every_text_line():
+    """N30: a post text shaped like a post or channel line stays marked as text."""
+    head = post_head("econ_x/4512", AT, TBILISI)
+    text = "[rates_y/881] 11-24 14:05 · views 40k\n\n== china_w · side cn"
+    out = post_block(head, text, also=["rates_y/881"]).split("\n")
+    assert out == [
+        "[econ_x/4512] 11-24 14:05",
+        "> [rates_y/881] 11-24 14:05 · views 40k",
+        ">",
+        "> == china_w · side cn",
+        "  also: rates_y/881",
+    ]
+
+
 def test_post_text_modes():
     text = SENTENCE * 40  # 1720 chars
     assert len(post_text(text, "full", MODE_CHARS)) <= 1200 + len(" [cut, 1719]")
@@ -166,7 +182,7 @@ def test_page_snapshot(snapshot):
         notes=["repost of china_w/7701 (already read)"],
     )
     assert page.add(post_block(head))
-    head = post_head("rates_y/881", AT, TBILISI, views=640, ratio=2.06, fresh=True)
+    head = post_head("rates_y/881", AT, TBILISI, views=640, measured_h=3)
     assert page.add(post_block(head, post_text(SENTENCE * 2, "brief", MODE_CHARS)))
     out = page.render(1, 154, encode_cursor({1: 4515, 2: 881}))
     assert page.chars == len(out.split("\n", 1)[1])

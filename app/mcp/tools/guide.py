@@ -12,7 +12,7 @@ from pathlib import Path
 from psycopg import AsyncConnection
 
 from app.common.errors import ToolError
-from app.common.state import get_state
+from app.common.state import get_page_chars, get_state
 from app.mcp.errors import tool_errors
 from app.mcp.formatters import Page
 
@@ -57,7 +57,7 @@ async def render(conn: AsyncConnection, section: str) -> str:
                 'Use guide(section="all") and tell the user to fix the guide (ops/guide.sh)',
             )
         sections = {section: sections[section]}
-    limit = await get_state(conn, "page_chars")
+    limit = await get_page_chars(conn)
     page = Page(limit, TAIL.format(len(sections), ", ".join(sections)))
     names = list(sections)
     shown = 0

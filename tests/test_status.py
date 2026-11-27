@@ -24,12 +24,14 @@ async def one(conn, query: str, params: tuple = ()):
     return (await cur.fetchone())[0]
 
 
-async def channel(conn, username, groups=(), *, title=None, status="active", error=None) -> int:
+async def channel(
+    conn, username, groups=(), *, title=None, status="active", error=None, tg_id=None
+) -> int:
     cid = await one(
         conn,
-        "INSERT INTO channels (username, title, status, error) VALUES (%s, %s, %s, %s)"
-        " RETURNING id",
-        (username, title, status, error),
+        "INSERT INTO channels (username, title, status, error, tg_id)"
+        " VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (username, title, status, error, tg_id),
     )
     for grp in groups:
         await conn.execute("INSERT INTO channel_groups VALUES (%s, %s)", (cid, grp))
@@ -65,9 +67,10 @@ async def entry(conn, cid, tid, kind, day, chars, post_id=None, covers=None, rev
 
 async def forecast(conn, cid, post_id, deadline, status="open") -> None:
     await conn.execute(
-        "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status)"
-        " VALUES (%s, %s, '2026-10-01', %s, %s, %s)",
-        (cid, post_id, deadline, f"ставку не снизят до {deadline}", status),
+        "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status,"
+        " closed_at) VALUES (%s, %s, '2026-10-01', %s, %s, %s,"
+        " CASE WHEN %s = 'open' THEN NULL ELSE %s::timestamptz END)",
+        (cid, post_id, deadline, f"ставку не снизят до {deadline}", status, status, deadline),
     )
 
 
@@ -80,7 +83,7 @@ async def fill(conn) -> None:
     await channel(conn, "closed_chan", status="error", error="инвайт истёк или неверен")
     await channel(conn, "old_arch", status="archived", error="канал закрыт для аккаунта")
     await channel(conn, "broken_z", error="TimeoutError")
-    await channel(conn, "queued_q", status="new")  # join queue: 1
+    await channel(conn, "queued_q", status="new", tg_id=1008)  # join queue: 1
     await conn.execute("UPDATE channels SET joined_at = now() WHERE id = ANY(%s)", ([econ, rates],))
 
     await read_until(conn, econ, 100)
@@ -96,16 +99,16 @@ async def fill(conn) -> None:
     for msg_id in (105, 106, 107):
         await post(conn, econ, msg_id, grouped_id=555)
     # rates_y: a duplicate of econ_x/101 is hidden -> 2 unread.
-    await post(conn, rates, 1)
+    rates_1 = await post(conn, rates, 1)
     await post(conn, rates, 2, dup_of=econ_101)
     await post(conn, rates, 3)
-    await post(conn, china, 10)
+    china_10 = await post(conn, china, 10)
     await post(conn, china, 11)
     await post(conn, noname, 1)  # no read_state row: everything is unread
 
     await forecast(conn, econ, econ_101, "2026-11-20")
-    await forecast(conn, china, econ_101, "2026-10-30")
-    await forecast(conn, rates, econ_101, "2026-11-25")  # due today: not overdue yet
+    await forecast(conn, china, china_10, "2026-10-30")
+    await forecast(conn, rates, rates_1, "2026-11-25")  # due today: not overdue yet
     await forecast(conn, econ, econ_101, "2026-11-01", status="hit")
 
     rate, budget = await topic(conn, "Ставка ЦБ"), await topic(conn, "Бюджет")
@@ -148,6 +151,15 @@ async def test_empty_tables_give_zeros(db_commit, snapshot):
     snapshot("status_empty", out + "\n")
 
 
+async def test_no_pass_yet(db):
+    """N33: before the collector's first pass the errors line does not call it idle."""
+    lines = (await render(db, NOW)).splitlines()
+    assert lines[3] == "errors: none · collector: no pass yet"
+    await channel(db, "closed_chan", status="error", error="канал закрыт для аккаунта")
+    lines = (await render(db, NOW)).splitlines()
+    assert lines[3] == "errors: closed_chan (канал закрыт для аккаунта) · collector: no pass yet"
+
+
 @pytest.mark.parametrize(
     ("days", "line"),
     [
@@ -171,7 +183,7 @@ async def test_stale_pass_and_past_flood(db):
     await set_state(db, "join_flood_until", (NOW - timedelta(minutes=1)).isoformat())
     lines = (await render(db, NOW)).splitlines()
     assert "last pass 11-24 23:12 (ok, 0 new) · flood: none" in lines[0]
-    assert lines[1] == "joins: 0 queued · 0/15 in 24 h · join flood: none"
+    assert lines[1] == "joins: 0 queued · 0 to identify · 0/15 in 24 h · join flood: none"
     assert lines[3] == "errors: none · collector idle > 30 min: yes"
 
     await set_state(db, "pass_stale_min", 700)
@@ -190,13 +202,29 @@ async def test_failed_pass(db):
     )
 
 
+async def test_unreachable_pass(db):
+    """A pass failed on the network (`net`) says Telegram is unreachable, no login advice (N20)."""
+    at = NOW - timedelta(minutes=12)  # 09:00 in Tbilisi
+    last = {"at": at.isoformat(), "new_posts": 0, "errors": {}, "fatal": "ConnectionError"}
+    await set_state(db, "last_pass", last | {"net": True})
+    head = (await render(db, NOW)).splitlines()[0]
+    assert (
+        " · last pass 09:00 (FAILED: Telegram unreachable: ConnectionError) · flood: none" in head
+    )
+    assert "login" not in head
+
+
 async def test_joins_line(db):
-    """Queue = `QUEUED` (no pending request, not a member); joins by `joined_at` in 24 h;
-    an active join flood of another local day; the limit from `state.join_per_day`."""
+    """Queue = `QUEUED` (identified, no pending request, not a member), not yet identified
+    (`tg_id` NULL) apart (N33); joins by `joined_at` in 24 h; an active join flood of another
+    local day; the limit from `state.join_per_day`."""
     await set_state(db, "join_per_day", 4)
     await set_state(db, "join_flood_until", (NOW + timedelta(hours=20)).isoformat())
     await channel(db, "new_a", status="new")
     await channel(db, "joining_b", status="joining")
+    await channel(db, "known_g", status="joining", tg_id=1007)
+    member = await channel(db, "member_h", status="new", tg_id=1008)
+    await db.execute("UPDATE channels SET member = true WHERE id = %s", (member,))
     await channel(db, "pending_c", status="new", error="заявка подана, ждём одобрения")
     await channel(db, "paused_d", status="paused")
     joined = await channel(db, "joined_e")
@@ -206,7 +234,7 @@ async def test_joins_line(db):
         "UPDATE channels SET joined_at = now() - interval '25 hours' WHERE id = %s", (old,)
     )
     assert (await render(db, NOW)).splitlines()[1] == (
-        "joins: 2 queued · 1/4 in 24 h · join flood: until 11-26 05:12"
+        "joins: 1 queued · 2 to identify · 1/4 in 24 h · join flood: until 11-26 05:12"
     )
 
 
@@ -222,7 +250,7 @@ async def test_limits_from_state(db):
     )
 
 
-async def test_answer_within_page_chars(db):
+async def test_answer_within_page_chars(db, small_pages):
     await set_state(db, "page_chars", 300)
     for i in range(40):
         cid = await channel(db, f"channel_number_{i:02}", ["Группа"])
@@ -260,7 +288,7 @@ async def test_paused_and_archived_not_counted(db):
         await post(db, cid, 2, is_ad=True)
     lines = (await render(db, NOW)).splitlines()
     assert lines[2].startswith("unread 1 posts in 1 channels (ads hidden: 0) · full ≈ ")
-    assert lines[3:5] == ["  Экономика 1: econ_x 1", "errors: none · collector idle > 60 min: yes"]
+    assert lines[3:5] == ["  Экономика 1: econ_x 1", "errors: none · collector: no pass yet"]
 
 
 async def test_loading_channels_not_counted(db):

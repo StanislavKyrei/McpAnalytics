@@ -3,12 +3,13 @@ line per item, every error code, repeats, post dates, warnings, forecast score a
 
 from datetime import UTC, date, datetime
 
+import anyio
 import pytest
 
 from app.common.db import connect
 from app.common.state import set_state
 from app.mcp.memory_common import forecast_heads, norm_topic
-from app.mcp.tools.remember import remember, save
+from app.mcp.tools.remember import HANDLERS, _dossier, remember, save
 from app.mcp.tools.status import render as status
 
 pytestmark = pytest.mark.anyio
@@ -211,11 +212,59 @@ async def test_topic_full_and_warnings(db):
     ]
 
 
-async def test_answer_within_page_chars(db):
+async def test_answer_within_page_chars(db, small_pages):
     await setup(db)
     await set_state(db, "page_chars", 120)
     out = await save(db, [item(ref=f"econ_x/{n}") for n in range(100, 110)], NOW)
     assert len(out) <= 120 and out.endswith("]")
+
+
+async def test_db_error_keeps_other_items(db, monkeypatch):
+    """N39: a DB error rolls back only its item (savepoint); the line names the class only."""
+    await setup(db)
+
+    async def broken(conn, kind, item, lim):
+        await _dossier(conn, kind, item, lim)  # its topic and row are written first
+        await conn.execute("SELECT 1 / 0")
+        return "unreachable"
+
+    monkeypatch.setitem(HANDLERS, "shift", broken)
+    out = await save(db, [item(), item(type="shift", topic="Инфляция"), item(ref="econ_x/2")], NOW)
+    assert out.splitlines() == [
+        "1. OK: entry saved · econ_x · Ставка ЦБ · 13 chars",
+        "2. ERROR server_error: item failed on the server (DivisionByZero). Retry it once.",
+        "3. OK: entry saved · econ_x · Ставка ЦБ · 26 chars",
+    ]
+    assert [r[2] for r in await rows(db)] == ["entry", "entry"]
+    assert await one(db, "SELECT count(*) FROM topics") == 1  # «Инфляция» rolled back too
+
+
+async def test_parallel_notes_one_row(db_commit):
+    """N3: the same note from two connections at once is written once (`dossier_note_uq`)."""
+    note = {"type": "note", "topic": "Интересы", "text": "Слежу за ставкой."}
+    async with await connect(db_commit) as conn:
+        await topic(conn, "Интересы")
+    waiting = (
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with await connect(db_commit) as first, await connect(db_commit) as second:
+        assert (await save(first, [note], NOW)).startswith("1. OK: note saved")
+        async with anyio.create_task_group() as tg:
+            answers = []
+
+            async def repeat() -> None:
+                answers.append(await save(second, [note], NOW))
+
+            tg.start_soon(repeat)
+            with anyio.fail_after(5):
+                while await one(first, waiting) == 0:
+                    await anyio.sleep(0.05)
+            assert answers == []
+            await first.commit()
+        assert answers == ["1. OK: note already saved · _global · Интересы · 17 chars"]
+        await second.commit()
+        assert await one(first, "SELECT count(*) FROM dossier WHERE kind = 'note'") == 1
 
 
 # Forecasts and outcomes (4.5).

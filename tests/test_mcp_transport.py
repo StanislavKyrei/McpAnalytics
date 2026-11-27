@@ -1,5 +1,6 @@
 """The tool set through the in-memory MCP client, `echo`, and the `tool_calls` log of `logged`."""
 
+import logging
 import re
 
 import pytest
@@ -8,8 +9,9 @@ from mcp.server.mcpserver import MCPServer
 
 from app.common.db import connect, make_pool
 from app.mcp import server
-from app.mcp.calllog import logged, strip_texts
+from app.mcp.calllog import ERROR_LINE, logged, strip_texts
 from app.mcp.server import mcp
+from app.mcp.tools.remember import FIELDS
 
 pytestmark = pytest.mark.anyio
 
@@ -85,6 +87,15 @@ async def test_tools_and_annotations(mcp_db):
         "scope",
     }
     assert set(tools["get_posts"].input_schema["properties"]) == {"refs"}
+    assert set(tools["memory_read"].input_schema["properties"]) == {
+        "channels",
+        "card",
+        "index",
+        "topics",
+        "forecasts",
+        "digests",
+        "skip",
+    }
     assert set(tools["remember"].input_schema["properties"]) == {"items"}
     assert set(tools["memory_rewrite"].input_schema["properties"]) == {
         "kind",
@@ -113,6 +124,17 @@ async def test_tools_and_annotations(mcp_db):
     }
 
 
+async def test_remember_items_schema(mcp_db):
+    """A13: `tools/list` names each item type of `remember` with its fields."""
+    async with Client(mcp) as c:
+        tools = {t.name: t for t in (await c.list_tools()).tools}
+    items = tools["remember"].input_schema["properties"]["items"]
+    assert items["type"] == "array"
+    desc = items["description"]
+    for kind, fields in FIELDS.items():
+        assert f"{kind}: {', '.join(sorted(fields))}" in desc
+
+
 # One call per tool on an empty DB: answers and errors alike must land in `tool_calls`.
 EVERY_TOOL = {
     "guide": {"section": "deep"},
@@ -122,7 +144,7 @@ EVERY_TOOL = {
     "get_posts": {"refs": ["econ_x/1"]},
     "channel_posts": {"channel": "econ_x"},
     "search": {"query": "нефть"},
-    "memory_read": {"channels": ["_global"], "index": True, "digests": 1},
+    "memory_read": {"channels": ["_global"], "index": True, "digests": 1, "skip": 0},
     "remember": {
         "items": [{"type": "note", "topic": "Интересы", "text": "secret note text"}],
     },
@@ -152,7 +174,7 @@ async def test_every_tool_logged(mcp_db):
     assert sorted(r[0] for r in rows) == sorted(EVERY_TOOL)
     for name, args, out_chars, ok, ms_ok in rows:
         text = texts[name]
-        assert (out_chars, ok, ms_ok) == (len(text), not text.startswith("ERROR"), True)
+        assert (out_chars, ok, ms_ok) == (len(text), not ERROR_LINE.search(text), True)
         # `args` holds every argument (defaults too) except the stripped texts.
         assert strip_texts(EVERY_TOOL[name]).items() <= args.items()
     assert "digest" not in dict((r[0], r[1]) for r in rows)["mark_read"]
@@ -160,6 +182,16 @@ async def test_every_tool_logged(mcp_db):
     assert "secret note text" not in str(dict((r[0], r[1]) for r in rows)["remember"])
     assert texts["memory_rewrite"] == "OK: card saved · _global · v1"
     assert "secret" not in str(dict((r[0], r[1]) for r in rows)["memory_rewrite"])
+
+
+async def test_item_error_logged_not_ok(mcp_db):
+    """A14: a `remember` batch with one refused item is logged with ok=false."""
+    note = {"type": "note", "topic": "Интересы", "text": "Мои слова."}
+    batches = [[note], [note | {"text": "Другие слова."}, {"type": "prophecy"}]]
+    async with Client(mcp) as c:
+        texts = [(await c.call_tool("remember", {"items": b})).content[0].text for b in batches]
+    assert texts[1].splitlines()[1].startswith("2. ERROR bad_args: ")
+    assert [r[3] for r in await calls(mcp_db)] == [True, False]
 
 
 @pytest.mark.parametrize("n", [1, 34, 40_000, 200_000])
@@ -228,6 +260,25 @@ def test_strip_texts_hides_invites_everywhere():
     }
 
 
+def test_strip_texts_hides_short_and_tg_invites():
+    """N40: `+HASH` at the start or after a space and `tg://join?invite=HASH` are hidden too;
+    `C++` and phone numbers are kept."""
+    args = {
+        "channel": "+AbCdEfGhIj12",
+        "channels": ["econ_x", "tg://join?invite=SECRETb2", "TG://JOIN?INVITE=SECRET-c3"],
+        "query": "join +SECRETd4_x or\n+SECRETe5 · C++ +7 999 1+SECRET",
+        "items": [{"ref": "econ_x/1", "topic": "see tg://join?invite=H&x=1"}],
+    }
+    out = strip_texts(args)
+    assert "SECRET" not in str(out).replace("1+SECRET", "")
+    assert out == {
+        "channel": "+<hidden>",
+        "channels": ["econ_x", "tg://join?invite=<hidden>", "TG://JOIN?INVITE=<hidden>"],
+        "query": "join +<hidden> or\n+<hidden> · C++ +7 999 1+SECRET",
+        "items": [{"ref": "econ_x/1", "topic": "see tg://join?invite=<hidden>&x=1"}],
+    }
+
+
 INVITE_CALLS = {
     "channel_posts": {"channel": "https://t.me/+SECRETa1"},
     "fetch_new": {"channels": ["econ_x", "t.me/joinchat/SECRETb2"]},
@@ -260,8 +311,9 @@ async def test_logged_texts_and_exception(db_commit, monkeypatch):
 
     async with make_pool(db_commit) as pool:
         monkeypatch.setattr(server, "_pool", pool)
-        with pytest.raises(ValueError):
+        with pytest.raises(RuntimeError, match=r"^boom failed \(ValueError\)$") as err:
             await logged("boom")(boom)(channel="econ_x", text="memory text")
+        assert err.value.__cause__ is None and err.value.__suppress_context__
         assert await logged("fine")(fine)(channel="econ_x", digest="digest text") == "OK: done"
     assert await calls(db_commit) == [
         ("boom", {"channel": "econ_x"}, None, False, True),
@@ -292,7 +344,9 @@ async def test_db_error_text_hidden(mcp_db):
     """N15: a real `CheckViolation` answers `isError` without the psycopg text or constraint."""
 
     async def broken(conn) -> str:
-        await conn.execute("INSERT INTO cards (text, head) VALUES (repeat('x', 4000), 'h')")
+        await conn.execute(
+            "INSERT INTO channels (username, status) VALUES (repeat('x', 40), 'gone')"
+        )
         return "OK"
 
     t = MCPServer(name="t", lifespan=server.lifespan)
@@ -301,6 +355,44 @@ async def test_db_error_text_hidden(mcp_db):
         res = await c.call_tool("broken", {})
     assert res.is_error
     text = " ".join(getattr(part, "text", "") for part in res.content)
-    for leak in ("cards_text_check", "check constraint", "violates", "xxxx"):
+    for leak in ("channels_status_check", "check constraint", "violates", "xxxx"):
         assert leak not in text
     assert await calls(mcp_db) == [("broken", {}, None, False, True)]
+
+
+SECRET = "secret-value-42"
+UNIQUE = (
+    "INSERT INTO state (key, value) VALUES (%s, '1')",
+    "UniqueViolation",
+    "state_pkey",
+)
+CHECK = (
+    "INSERT INTO channels (username, status) VALUES (%s, 'gone')",
+    "CheckViolation",
+    "channels_status_check",
+)
+
+
+@pytest.mark.parametrize(("sql", "cls", "constraint"), [UNIQUE, CHECK], ids=["unique", "check"])
+async def test_db_error_not_in_log(mcp_db, caplog, sql, cls, constraint):
+    """N19: a DB error in a tool logs `tool <name> failed: <Class>` and frames, never its text,
+    `DETAIL` or row values; neither the SDK's own crash log nor the client sees them."""
+
+    async def broken(conn) -> str:
+        await conn.execute(sql, (SECRET,))
+        await conn.execute(sql, (SECRET,))  # UNIQUE fails here, CHECK on the first
+        return "OK"
+
+    caplog.set_level(logging.ERROR)
+    t = MCPServer(name="t", lifespan=server.lifespan)
+    t.add_tool(logged("broken")(broken), structured_output=False)
+    async with Client(t) as c:
+        res = await c.call_tool("broken", {})
+    assert res.is_error
+    text = " ".join(getattr(part, "text", "") for part in res.content)
+    assert await calls(mcp_db) == [("broken", {}, None, False, True)]
+    ours = [r.getMessage() for r in caplog.records if r.name == "app.mcp.calllog"]
+    assert len(ours) == 1 and ours[0].startswith(f"tool broken failed: {cls}\n")
+    assert "in broken" in ours[0] and "in wrapper" in ours[0]
+    for leak in (SECRET, "DETAIL", "violates", "duplicate key", constraint):
+        assert leak not in caplog.text and leak not in text

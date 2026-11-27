@@ -8,9 +8,11 @@
 
 `kind=card` (`channel`, `text`, `head`?, `version`?): the first card of a channel is written
 without `version`; a rewrite passes the version it read (`memory_read`), else
-`version_conflict` with the current one. `head` left out keeps the current head (empty for a
-new card). The replaced version goes to `card_history` by the DB trigger. `lost refs` = refs
-of the old card and head missing from the new ones.
+`version_conflict` with the current one. A repeat (the same text and head, the version passed
+= the current one or the one before it) writes nothing: `card already saved · <channel> · vN`.
+`head` left out keeps the current head (empty for a new card). The replaced version goes to
+`card_history` by the DB trigger. `lost refs` = refs of the old card and head missing from the
+new ones.
 
 `kind=topic` (`channel`, `text`, `topic`, `covers_until`): adds a `summary` row; the topic is
 then read as this summary + the entries after `covers_until` + every shift (the rule of
@@ -53,7 +55,8 @@ INSERT INTO cards (channel_id, text, head) VALUES (%(cid)s, %(text)s, %(head)s)
 ON CONFLICT DO NOTHING RETURNING version
 """
 
-TOPIC_ID = "SELECT id, title FROM topics WHERE norm = %s"
+# Locked till commit: a parallel summary of the topic waits and then compares with this one (N3).
+TOPIC_ID = "SELECT id, title FROM topics WHERE norm = %s FOR UPDATE"
 SUMMARY = """
 INSERT INTO dossier (channel_id, topic_id, kind, date, text, covers_until)
 VALUES (%(cid)s, %(tid)s, 'summary', %(day)s, %(text)s, %(covers)s)
@@ -119,9 +122,12 @@ async def _card(
         lost: list[str] = []
     else:
         current, old_text, old_head = row
+        new_head = old_head if head is None else head.strip()
+        # A repeat of the call that wrote this version (no version = the first write, v0).
+        if (text, new_head) == (old_text, old_head) and (version or 0) in (current, current - 1):
+            return ok(SEP.join(["card already saved", name, f"v{current}"]))
         if version != current:
             raise _conflict(name, current, version)
-        new_head = old_head if head is None else head.strip()
         args = {"text": text, "head": new_head, "key": key, "version": version}
         saved = await (await conn.execute(UPDATE, args)).fetchone()
         lost = _lost(f"{old_head}\n{old_text}", f"{new_head}\n{text}")

@@ -131,7 +131,7 @@ async def test_get_posts_snapshot(db, snapshot):
     ]
 
 
-async def test_get_posts_over_budget_lists_the_rest(db):
+async def test_get_posts_over_budget_lists_the_rest(db, small_pages):
     await set_state(db, "page_chars", 900)
     cid = await channel(db, "long_x")
     for msg_id in (1, 2, 3):
@@ -181,14 +181,23 @@ async def fill_channel(conn) -> dict[str, int]:
     )
     await conn.execute("INSERT INTO read_state VALUES (1, %s, 30)", (econ,))  # ignored
     # Median views of [now - 30 d, now - 1 d) = 3500 (10..14, 21); 5 is older than `since`.
+    # Views measured now: x for the posts of 5 and 2 days ago, `@3h` for the album (N31).
     await post(conn, econ, 5, "Давно.", views=100_000, date=NOW - timedelta(days=40))
     for msg_id, views in zip(range(10, 15), (1000, 2000, 3000, 4000, 10_000), strict=True):
         await post(
-            conn, econ, msg_id, f"Старое {msg_id}.", views=views, date=NOW - timedelta(days=5)
+            conn,
+            econ,
+            msg_id,
+            f"Старое {msg_id}.",
+            views=views,
+            date=NOW - timedelta(days=5),
+            views_updated_at=NOW,
         )
     text = "Ставку не снизят. ЦБ видит инфляцию выше прогноза."
     two_days = NOW - timedelta(days=2)
-    econ_21 = await post(conn, econ, 21, text, views=6000, media_kind="photo", date=two_days)
+    econ_21 = await post(
+        conn, econ, 21, text, views=6000, media_kind="photo", date=two_days, views_updated_at=NOW
+    )
     for msg_id, media, caption in ((22, "photo", ""), (23, "video", "Подпись.")):
         await post(
             conn,
@@ -196,6 +205,7 @@ async def fill_channel(conn) -> dict[str, int]:
             msg_id,
             caption,
             views=1500,
+            views_updated_at=NOW,
             media_kind=media,
             grouped_id=77,
             date=NOW - timedelta(hours=3),
@@ -222,7 +232,7 @@ async def test_channel_posts_snapshot(db_commit, snapshot):
     assert fields["cursor"] == {ids["econ"]: 27}
 
 
-async def test_channel_posts_pages_and_period(db):
+async def test_channel_posts_pages_and_period(db, small_pages):
     """Small budget: every post of [since, until) exactly once, in order, `left` exact."""
     await set_state(db, "page_chars", 600)
     cid = await channel(db, "econ_x")
@@ -259,7 +269,8 @@ async def test_channel_posts_brief_by_default(db):
     await post(db, cid, 1, "Первое предложение. " * 30)
     out = await channel_posts(db, "econ_x")
     text = out.splitlines()[3]
-    assert text.endswith("[cut, 599]") and len(text.removesuffix(" [cut, 599]")) <= 300
+    assert text.startswith("> ") and text.endswith("[cut, 599]")
+    assert len(text.removeprefix("> ").removesuffix(" [cut, 599]")) <= 300
 
 
 @pytest.mark.parametrize(
@@ -268,6 +279,7 @@ async def test_channel_posts_brief_by_default(db):
         ({"mode": "short"}, "bad_args"),
         ({"cursor": "not-a-cursor"}, "bad_cursor"),
         ({"cursor": encode_cursor({999_999: 5})}, "bad_cursor"),
+        ({"cursor": "FETCH_NEW"}, "bad_cursor"),
         ({"channel": "_global"}, "bad_args"),
         ({"channel": "nobody_here"}, "unknown_channel"),
         ({"since": "yesterday"}, "bad_args"),
@@ -275,6 +287,8 @@ async def test_channel_posts_brief_by_default(db):
     ],
 )
 async def test_channel_posts_errors(db, args, code):
-    await channel(db, "econ_x")
+    cid = await channel(db, "econ_x")
+    if args.get("cursor") == "FETCH_NEW":  # N29: a fetch_new cursor of this very channel
+        args = {"cursor": encode_cursor({cid: 5}, 1, kind="new")}
     out = await channel_posts(db, **({"channel": "econ_x"} | args))
     assert out.startswith(f"ERROR {code}: ") and "\n" not in out

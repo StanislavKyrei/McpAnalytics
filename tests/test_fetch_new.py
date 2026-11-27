@@ -2,7 +2,6 @@
 channel lines, albums, duplicates, resonance."""
 
 import re
-from collections import Counter
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -59,7 +58,7 @@ async def read_until(conn, cid: int, msg_id: int) -> None:
 
 
 async def fetch(conn, **args) -> str:
-    """`fetch_new` at the fixed `NOW` (resonance and `~` depend on the time)."""
+    """`fetch_new` at the fixed `NOW` (the median of resonance depends on the time)."""
     return await render(conn, NOW, **args)
 
 
@@ -103,24 +102,75 @@ async def test_page_format(db):
         [
             "== rates_y",
             "[rates_y/1] 11-24 23:13 · views 950",
-            "Пост 1.",
+            "> Пост 1.",
             "[rates_y/2] 11-24 23:14 · views 950",
-            "Пост 2.",
+            "> Пост 2.",
             "[rates_y/3] 11-24 23:15 · views 950",
-            "Пост 3.",
+            "> Пост 3.",
             "== econ_x · Экономика",
             "[econ_x/101] 11-25 00:53 · views 12k · photo",
-            "Ставку не снизят.",
+            "> Ставку не снизят.",
             "  also: econ_x/106",
             "[econ_x/104] 11-25 00:56 · album 2 photo",
-            "Подпись альбома.",
+            "> Подпись альбома.",
         ]
     )
-    cursor = encode_cursor({econ: 107, rates: 3, ads: 5}, page=1)
+    cursor = encode_cursor({econ: 107, rates: 3, ads: 5}, page=1, kind="new")
     assert out == f"page 1 · 5 posts · {len(body)} chars · left 0 · cursor={cursor}\n{body}"
 
 
-async def test_every_post_once_over_pages(db):
+async def test_album_tail_after_the_mark(db):
+    """Parts of an album above the mark whose first part is read: one post with the ref, date
+    and views of the first part, `album continued · <new parts>`, the album caption and the
+    texts of the new parts (N32)."""
+    econ = await channel(db, "econ_x")
+    await post(db, econ, 10, "Подпись альбома.", grouped_id=7, media_kind="photo", views=950)
+    await read_until(db, econ, 10)
+    await post(db, econ, 11, "Вторая часть.", grouped_id=7, media_kind="photo")
+    await post(db, econ, 12, "Третья часть.", grouped_id=7, media_kind="photo")
+    await post(db, econ, 13, "Обычный пост.")
+
+    out = await fetch(db)
+
+    body = "\n".join(
+        [
+            "== econ_x",
+            "[econ_x/10] 11-24 23:22 · views 950 · album continued · 2 photo",
+            "> Подпись альбома.",
+            "> Вторая часть.",
+            "> Третья часть.",
+            "[econ_x/13] 11-24 23:25",
+            "> Обычный пост.",
+        ]
+    )
+    cursor = encode_cursor({econ: 13}, page=1, kind="new")
+    assert out == f"page 1 · 2 posts · {len(body)} chars · left 0 · cursor={cursor}\n{body}"
+
+
+async def test_resonance_only_from_mature_views(db):
+    """`xN.N` only for views measured a day or more after the post; earlier views show the
+    post's age at the measure, whatever the age now (N31)."""
+    econ = await channel(db, "econ_x")
+    await read_until(db, econ, 10)
+    two_days = NOW - timedelta(days=2)
+    for msg_id in (1, 2, 3):  # read; with 40 and 41 the median is 1000
+        await post(db, econ, msg_id, "Старое.", views=1000, date=two_days, views_updated_at=NOW)
+    measures = ((40, 950, timedelta(hours=3, minutes=59)), (41, 1800, timedelta(days=1)))
+    for msg_id, views, after in measures:
+        date = two_days + timedelta(minutes=msg_id)
+        await post(db, econ, msg_id, "Пост.", views=views, date=date, views_updated_at=date + after)
+    await post(db, econ, 42, "Без замера.", views=500, date=two_days)
+
+    heads = [line for line in (await fetch(db)).splitlines() if line.startswith("[")]
+
+    assert heads == [
+        "[econ_x/40] 11-23 09:52 · views 950 @3h",
+        "[econ_x/41] 11-23 09:53 · views 1.8k x1.8",
+        "[econ_x/42] 11-23 09:12 · views 500",
+    ]
+
+
+async def test_every_post_once_over_pages(db, small_pages):
     """Small budget and quota: every unread post exactly once, `left` exact on each page."""
     await set_state(db, "page_chars", 1500)
     await set_state(db, "page_per_channel", 4)
@@ -159,7 +209,9 @@ async def test_every_post_once_over_pages(db):
         fields, refs = parse(out)
         assert fields["page"] == pages
         assert fields["posts"] == len(refs) > 0
-        assert max(Counter(r.split("/")[0] for r in refs).values()) <= 4
+        names = [r.split("/")[0] for r in refs]  # a channel's posts together under its line
+        runs = [n for i, n in enumerate(names) if i == 0 or names[i - 1] != n]
+        assert len(runs) == len(set(names)) == out.count("\n== ")
         seen += refs
         assert fields["left"] == len(expected) - len(seen)
         cursor = fields["raw"]
@@ -175,7 +227,8 @@ async def test_every_post_once_over_pages(db):
 
 
 async def test_order_and_quota(db):
-    """Channels by unread desc, then name; posts by msg_id; ≤ page_per_channel per channel."""
+    """Channels by unread desc, then name; posts by msg_id; a channel's second round
+    (posts over page_per_channel) stays under its own line, before the next channel."""
     small = await channel(db, "b_small")
     big = await channel(db, "z_big")
     tie = await channel(db, "a_tie")
@@ -186,22 +239,43 @@ async def test_order_and_quota(db):
             await post(db, cid, msg_id, "Пост.")
 
     fields, refs = parse(await fetch(db))
-    assert refs == [f"z_big/{i}" for i in range(1, 16)] + [
-        "a_tie/3",
-        "a_tie/8",
-        "b_small/3",
-        "b_small/8",
-    ]
-    assert fields["left"] == 5
-    assert fields["cursor"] == {big: 15, tie: 8, small: 8}
+    ties = ["a_tie/3", "a_tie/8", "b_small/3", "b_small/8"]
+    assert refs == [f"z_big/{i}" for i in range(1, 21)] + ties
+    assert fields["left"] == 0
+    assert fields["cursor"] == {big: 20, tie: 8, small: 8}
 
     # A cursor without the page number (issued before it was added) counts as page 1.
-    fields, refs = parse(await fetch(db, cursor=encode_cursor(fields["cursor"])))
-    assert refs == [f"z_big/{i}" for i in range(16, 21)]
+    fields, refs = parse(await fetch(db, cursor=encode_cursor({big: 15})))
+    assert refs == [f"z_big/{i}" for i in range(16, 21)] + ties
     assert (fields["page"], fields["left"]) == (2, 0)
 
 
-async def test_budget_cuts_a_huge_post(db):
+async def test_rounds_fill_the_page(db):
+    """Two channels of 60 posts, quota 15: rounds of 15 per channel go on while the page has
+    room, so it fills up to `page_chars`, not 30 posts; each channel's posts stay together."""
+    aa, bb = await channel(db, "aa"), await channel(db, "bb")
+    for cid in (aa, bb):
+        for msg_id in range(1, 61):
+            await post(db, cid, msg_id, "Слово " * 66)
+
+    out = await fetch(db)
+    fields, refs = parse(out)
+    k = sum(r.startswith("aa/") for r in refs)
+    m = len(refs) - k
+    assert refs == [f"aa/{i}" for i in range(1, k + 1)] + [f"bb/{i}" for i in range(1, m + 1)]
+    assert out.count("\n== ") == 2
+    assert len(refs) > 30 and 40000 - 500 < len(out) <= 40000  # the next post (~420) is out
+    # Stopped at the first post that did not fit, in round order (aa's 15, bb's 15, …).
+    assert (k % 15 == 0 and k - 15 < m <= k) or (m % 15 == 0 and m < k < m + 15)
+    assert fields["left"] == 120 - len(refs)
+    assert fields["cursor"] == {aa: k, bb: m}
+
+    fields, refs = parse(await fetch(db, cursor=fields["raw"]))  # the rest fits one page
+    rest = [f"aa/{i}" for i in range(k + 1, 61)] + [f"bb/{i}" for i in range(m + 1, 61)]
+    assert (sorted(refs), fields["left"]) == (sorted(rest), 0)
+
+
+async def test_budget_cuts_a_huge_post(db, small_pages):
     await set_state(db, "page_chars", 600)
     cid = await channel(db, "long_x")
     await post(db, cid, 1, "Очень длинный пост. " * 250)
@@ -218,7 +292,8 @@ async def test_mode_cuts_text(db):
     await post(db, cid, 1, "Первое предложение. " * 20)
     out = await fetch(db, mode="headlines")
     text = out.splitlines()[3]
-    assert text.endswith("[cut, 399]") and len(text.removesuffix(" [cut, 399]")) <= 120
+    assert text.startswith("> ") and text.endswith("[cut, 399]")
+    assert len(text.removeprefix("> ").removesuffix(" [cut, 399]")) <= 120
 
 
 async def test_mark_is_max_of_read_state_and_cursor(db):
@@ -257,6 +332,62 @@ async def test_group_and_channels_filters(db):
     assert refs == ["china_w/1", "econ_x/1"]
     fields, refs = parse(await fetch(db, group="Китай", channels=["econ_x", "rates_y"]))
     assert refs == ["rates_y/1"] and fields["cursor"] == {rates: 1}
+
+
+@pytest.mark.parametrize(
+    "first", [{"channels": ["econ_x", "#ID"]}, {"group": "Экономика"}], ids=["channels", "group"]
+)
+async def test_next_page_keeps_the_filter(db, first):
+    """N29: the cursor carries the filter of its reading; another filter → `bad_cursor`."""
+    econ = await channel(db, "econ_x", ["Экономика"])
+    rates = await channel(db, "rates_y", ["Экономика"])
+    china = await channel(db, "china_w", ["Китай"])
+    for cid in (econ, rates, china):
+        for msg_id in range(1, 5):
+            await post(db, cid, msg_id, "Пост.")
+    first = {
+        k: [c.replace("ID", str(rates)) for c in v] if k == "channels" else v
+        for k, v in first.items()
+    }
+
+    fields, refs = parse(await fetch(db, **first))
+    assert refs == [f"{n}/{i}" for n in ("econ_x", "rates_y") for i in range(1, 5)]
+    assert fields["left"] == 0
+    for cid in (econ, rates, china):
+        await post(db, cid, 5, "Пришёл позже.")
+    fields, refs = parse(await fetch(db, cursor=fields["raw"]))  # no filter: the cursor's
+    assert refs == ["econ_x/5", "rates_y/5"] and fields["left"] == 0
+    assert fields["cursor"] == {econ: 5, rates: 5}
+    same = {k: v.upper() if k == "group" else v[::-1] for k, v in first.items()}
+    fields, refs = parse(await fetch(db, cursor=fields["raw"], **same))
+    assert (refs, fields["page"]) == ([], 3)
+
+    for other in ({}, {"group": "Китай"}, {"channels": ["econ_x"]}):
+        if other == {}:  # a cursor of the whole reading does not fit a filtered call
+            out = parse(await fetch(db))[0]["raw"]
+            out = await fetch_new(db, cursor=out, **first)
+        else:
+            out = await fetch_new(db, cursor=fields["raw"], **other)
+        assert out == (
+            "ERROR bad_cursor: the cursor is of a reading with another group or channels. "
+            "Repeat the call with the group and channels of its first page, or without them."
+        )
+
+
+async def test_cursor_before_p5_reads_as_before(db):
+    """A cursor without `k` (issued before P5) carries no filter: the call's filter or none."""
+    econ = await channel(db, "econ_x", ["Экономика"])
+    china = await channel(db, "china_w", ["Китай"])
+    for cid in (econ, china):
+        for msg_id in (1, 2):
+            await post(db, cid, msg_id, "Пост.")
+    old = encode_cursor({econ: 1}, 1)
+    fields, refs = parse(await fetch(db, cursor=old))
+    assert refs == ["china_w/1", "china_w/2", "econ_x/2"] and fields["page"] == 2
+    fields, refs = parse(await fetch(db, cursor=old, group="Китай"))
+    assert refs == ["china_w/1", "china_w/2"] and fields["cursor"] == {econ: 1, china: 2}
+    fields, refs = parse(await fetch(db, cursor=fields["raw"]))  # now it holds the filter
+    assert refs == [] and fields["left"] == 0
 
 
 async def test_paused_and_archived_left_out(db):
@@ -339,12 +470,16 @@ async def fill(conn) -> dict[str, int]:
     for cid, mark in ((econ, 20), (rates, 30), (china, 10)):
         await read_until(conn, cid, mark)
     # econ_x: median views of [now - 30 d, now - 1 d) = 3500 (10..14 and 21; 5 is too old).
+    # Views measured now: x for the posts of 5 and 2 days ago, `@3h` for the album (N31).
     await post(conn, econ, 5, "Давно.", views=100_000, date=NOW - timedelta(days=40))
+    old = NOW - timedelta(days=5)
     for msg_id, views in zip(range(10, 15), (1000, 2000, 3000, 4000, 10_000), strict=True):
-        await post(conn, econ, msg_id, "Старое.", views=views, date=NOW - timedelta(days=5))
+        await post(conn, econ, msg_id, "Старое.", views=views, date=old, views_updated_at=NOW)
     two_days = NOW - timedelta(days=2)
     text = "Ставку не снизят. ЦБ видит инфляцию выше прогноза."
-    econ_21 = await post(conn, econ, 21, text, views=5400, media_kind="photo", date=two_days)
+    econ_21 = await post(
+        conn, econ, 21, text, views=5400, media_kind="photo", date=two_days, views_updated_at=NOW
+    )
     for msg_id, media, caption in ((22, "photo", ""), (23, "video", "Подпись."), (24, "photo", "")):
         await post(
             conn,
@@ -352,6 +487,7 @@ async def fill(conn) -> dict[str, int]:
             msg_id,
             caption,
             views=2900,
+            views_updated_at=NOW,
             media_kind=media,
             grouped_id=77,
             date=NOW - timedelta(hours=3),
@@ -374,9 +510,10 @@ async def fill(conn) -> dict[str, int]:
         (china, china_7, "2026-11-10", "hit"),
     ):
         await conn.execute(
-            "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status)"
-            " VALUES (%s, %s, '2026-10-01', %s, %s, %s)",
-            (cid, pid, deadline, f"сбудется к {deadline}", state),
+            "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status,"
+            " closed_at) VALUES (%s, %s, '2026-10-01', %s, %s, %s,"
+            " CASE WHEN %s = 'open' THEN NULL ELSE %s::timestamptz END)",
+            (cid, pid, deadline, f"сбудется к {deadline}", state, state, deadline),
         )
     return {"econ": econ, "rates": rates, "china": china}
 
@@ -396,14 +533,19 @@ async def test_page_snapshot(db_commit, snapshot):
 
 async def test_duplicate_hidden_until_original_read(db):
     """A duplicate stays hidden while its original is unread, even after the original was
-    given on an earlier page; once the original is read, it is a `repost of` post."""
-    econ = await channel(db, "econ_x")
-    rates = await channel(db, "rates_y")
+    given on an earlier page; once the original is read, it is a `repost of` post. A12: hidden
+    only when the original's channel is in the reading; else it is `repost of` at once."""
+    econ = await channel(db, "econ_x", ["Экономика"])
+    rates = await channel(db, "rates_y", ["Финансы"])
     original = await post(db, econ, 1, "Оригинал.")
     await post(db, rates, 5, "Оригинал.", dup_of=original)
 
-    fields, refs = parse(await fetch(db, channels=["rates_y"]))
-    assert (refs, fields["left"], fields["cursor"]) == ([], 0, {rates: 5})
+    fields, refs = parse(await fetch(db, channels=["rates_y", "econ_x"]))
+    assert (refs, fields["left"], fields["cursor"]) == (["econ_x/1"], 0, {econ: 1, rates: 5})
+    for reading in ({"channels": ["rates_y"]}, {"group": "Финансы"}):
+        out = await fetch(db, **reading)
+        assert "[rates_y/5] 11-24 23:17 · repost of econ_x/1\n" in out + "\n"
+        assert parse(out)[1] == ["rates_y/5"]
     first, refs = parse(await fetch(db))
     assert refs == ["econ_x/1"] and first["left"] == 0
     fields, refs = parse(await fetch(db, cursor=encode_cursor({econ: 1})))
@@ -425,7 +567,8 @@ async def test_duplicate_of_unreadable_original_shown(db, status):
     await post(db, rates, 5, "Оригинал.", dup_of=await post(db, gone, 1, "Оригинал."))
     await post(db, rates, 6, "Свой.", dup_of=await post(db, econ, 1, "Свой."))
 
-    out = await fetch(db, channels=["rates_y"])
+    out = await fetch(db, channels=["rates_y", "econ_x"])
     assert "[rates_y/5] 11-24 23:17 · repost of old_arch/1\n" in out + "\n"
     fields, refs = parse(out)
-    assert (refs, fields["left"], fields["cursor"]) == (["rates_y/5"], 0, {rates: 6})
+    assert (refs, fields["left"]) == (["econ_x/1", "rates_y/5"], 0)
+    assert fields["cursor"] == {econ: 1, rates: 6}

@@ -7,7 +7,7 @@ import pytest
 
 from app.common.state import set_state
 from app.mcp.memory_common import norm_topic
-from app.mcp.tools.memory_read import TAIL_MAX, memory_read, render
+from app.mcp.tools.memory_read import memory_read, render
 
 pytestmark = pytest.mark.anyio
 
@@ -110,9 +110,10 @@ async def fill(db) -> tuple[int, int]:
         ("инфляция 8%", "2026-11-01", "hit"),
     ):
         await db.execute(
-            "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status)"
-            " VALUES (%s, %s, '2026-10-01', %s, %s, %s)",
-            (rates, r, deadline, statement, status),
+            "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status,"
+            " closed_at) VALUES (%s, %s, '2026-10-01', %s, %s, %s,"
+            " CASE WHEN %s = 'open' THEN NULL ELSE %s::timestamptz END)",
+            (rates, r, deadline, statement, status, status, deadline),
         )
     await digest(db, 39, "Обзор первый.", "2026-11-22 17:00+00")
     await digest(db, 40, "Обзор второй.", "2026-11-23 17:00+00", scope=None, posts=None)
@@ -156,19 +157,63 @@ async def test_needs_compaction_from_state(db):
     assert out.count("needs_compaction") == 2
 
 
-async def test_budget_names_what_is_left(db):
+async def test_budget_names_what_is_left(db, small_pages):
     await fill(db)
     await set_state(db, "page_chars", 700)
     out = await render(db, ["econ_x", "rates_y", "_global"], digests=3)
     assert len(out) <= 700
     assert out.startswith("# econ_x · v7 · 2026-11-24\nhead:\n")
     assert out.endswith(
-        "left 4: _global, digest #41, digest #40, digest #39. Call memory_read again for them"
+        "\nleft 4 blocks, next: _global. Call memory_read with the same arguments and skip=2"
     )
     assert "# rates_y · no card" in out
 
 
-async def test_block_cut_when_alone_too_long(db):
+def pages(out: str) -> tuple[str, int | None]:
+    """The blocks of one answer and its `skip=M` (None on the last page)."""
+    *body, last = out.split("\n")
+    m = re.fullmatch(r"left \d+ blocks?, next: .+ the same arguments and skip=(\d+)", last)
+    return ("\n".join(body), int(m[1])) if m else (out, None)
+
+
+async def test_skip_pages_every_block_once(db, small_pages):
+    """Calls with the `skip=M` of the last line give every block once, in order (N36)."""
+    macro = await fill_topics(db)
+    await card(db, macro, "## Профиль\nМакро.", "Макроэкономист.", 3, "2026-11-20 08:00+00")
+    for did in (39, 40, 41):
+        await digest(db, did, f"Обзор {did}.", f"2026-11-{did - 17} 17:00+00")
+    args = {
+        "channels": ["macro_z", "rates_y", "_global"],
+        "index": True,
+        "topics": ["Инфляция", "Смена позиций", "Нефть", "Прогнозы"],
+        "digests": 3,
+    }
+    whole = await render(db, **args)
+    await set_state(db, "page_chars", 700)
+    bodies, skip, calls = [], 0, 0
+    while skip is not None:
+        out = await render(db, **args, skip=skip)
+        assert len(out) <= 700 and "[cut, " not in out
+        body, after = pages(out)
+        assert after is None or after > skip
+        bodies.append(body)
+        skip, calls = after, calls + 1
+    assert calls > 3
+    assert "\n".join(bodies) == whole
+
+
+async def test_skip_starts_at_the_next_block(db, small_pages):
+    await fill(db)
+    await set_state(db, "page_chars", 700)
+    out = await render(db, ["econ_x", "rates_y", "_global"], digests=3, skip=2)
+    assert out.startswith("# _global · v2 · 2026-11-20\n")
+    assert "# econ_x" not in out and "# rates_y" not in out
+    assert out.endswith("# digest #39 · 2026-11-22 21:00 · scope all · 5 posts\nОбзор первый.")
+    last = await render(db, ["econ_x", "rates_y", "_global"], digests=3, skip=5)
+    assert last == "# digest #39 · 2026-11-22 21:00 · scope all · 5 posts\nОбзор первый."
+
+
+async def test_block_cut_when_alone_too_long(db, small_pages):
     await fill(db)
     await set_state(db, "page_chars", 300)
     out = await render(db, ["econ_x"])
@@ -183,6 +228,8 @@ async def test_block_cut_when_alone_too_long(db):
         ({"channels": [f"c{i}" for i in range(31)]}, "bad_args"),
         ({"channels": ["econ_x"], "card": "short"}, "bad_args"),
         ({"channels": ["econ_x"], "digests": -1}, "bad_args"),
+        ({"channels": ["econ_x"], "skip": -1}, "bad_args"),
+        ({"channels": ["econ_x"], "skip": 1}, "bad_args"),  # past the only block
         ({"channels": ["nobody"]}, "unknown_channel"),
     ],
 )
@@ -388,22 +435,38 @@ async def test_forecasts_line_in_head(db):
     assert await render(db, ["macro_z"], card="none") == "# macro_z"
 
 
-async def test_unknown_topic_is_empty(db):
+async def test_unknown_topic_names_similar(db):
+    """A title not in `topics` says so and lists close titles by `state.topic_similar` (N37);
+    a known topic without rows in the channel stays an empty block."""
     await fill_topics(db)
-    out = await render(db, ["macro_z"], card="none", topics=["Нет такой", "нет  такой!"])
-    assert out == "# macro_z\n## Нет такой · macro_z · 0 chars · 0 entries"
+    await topic(db, "Ставка ЦБ")
+    out = await render(
+        db, ["macro_z"], card="none", topics=["Ставки ЦБ", "Нет такой", "нет  такой!", "Нефть"]
+    )
+    assert out.splitlines() == [
+        "# macro_z",
+        "## Ставки ЦБ · macro_z · no such topic; similar: Ставка ЦБ",
+        "## Нет такой · macro_z · no such topic",
+        "## Нефть · macro_z · 0 chars · 0 entries",
+    ]
+    await set_state(db, "topic_similar", 0.95)
+    out = await render(db, ["macro_z"], card="none", topics=["Ставки ЦБ"])
+    assert out == "# macro_z\n## Ставки ЦБ · macro_z · no such topic"
 
 
-async def test_topic_blocks_named_in_left(db):
+async def test_topic_blocks_named_in_left(db, small_pages):
     await fill_topics(db)
     await set_state(db, "page_chars", 450)
     out = await render(db, ["macro_z"], card="none", topics=["Инфляция", "Ставка"], digests=0)
     assert len(out) <= 450
-    assert out.endswith("left 1: macro_z: Ставка. Call memory_read again for them")
+    assert out.endswith(
+        "\nleft 1 block, next: macro_z: Ставка. Call memory_read with the same arguments and skip=2"
+    )
 
 
-async def test_long_left_line_is_bounded(db):
-    """30 channels × 40 topics: the blocks and all their names exceed `page_chars` (N17)."""
+async def test_many_blocks_page_on(db):
+    """30 channels × 40 topics exceed `page_chars`: the line names only the next block and
+    the next call starts with it (N17, N36)."""
     chans = [f"channel_{i:02}" for i in range(30)]
     for name in chans:
         await channel(db, name)
@@ -413,13 +476,14 @@ async def test_long_left_line_is_bounded(db):
     assert len(out) <= 40000
     *body, last = out.split("\n")
     m = re.fullmatch(
-        r"(left (\d+): (.+)), … and (\d+) more\. Call memory_read again for them", last
+        r"left (\d+) blocks, next: (.+)\. Call memory_read with the same arguments and skip=(\d+)",
+        last,
     )
-    assert m and len(m[1]) <= TAIL_MAX
-    left, listed, more = int(m[2]), m[3].split(", "), int(m[4])
-    assert len(listed) + more == left
-    assert listed == names[len(names) - left :][: len(listed)]  # whole names, in order
+    assert m and int(m[1]) + int(m[3]) == len(names) and m[2] == names[int(m[3])]
     assert body[-1].startswith("## ")
+    after = await render(db, chans, card="none", topics=titles, skip=int(m[3]))
+    title = m[2].split(": ", 1)[1]
+    assert after.startswith(f"## {title} · ")
 
 
 @pytest.mark.parametrize(

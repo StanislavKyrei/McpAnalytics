@@ -3,7 +3,8 @@
 #   cd /srv/tg-reader && ops/deploy.sh      (or: bash ops/deploy.sh)
 # Order: secrets check in .env (lengths only, values never printed) -> DB dump
 # to backups/ (if postgres runs) -> git pull --ff-only -> up -d --build ->
-# wait until healthy. Never `down`, never `-v`: data volumes are not touched.
+# wait until healthy -> remove dangling images (old builds; a failure only
+# warns). Never `down`, never `-v`: data volumes are not touched.
 set -euo pipefail
 
 APP_DIR=$(cd "$(dirname "$0")/.." && pwd)
@@ -81,6 +82,10 @@ main() {
     die "not healthy in ${WAIT_TIMEOUT_S}s; see: docker compose logs --tail 50 mcp"
   }
   docker compose ps
+
+  step "remove dangling images"
+  docker image prune -f ||
+    echo "WARNING: image prune failed; run: docker image prune -f" >&2
   echo
   echo "Deployed $(git log -1 --format='%h %s')"
 }

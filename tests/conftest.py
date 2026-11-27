@@ -114,3 +114,9 @@ def snapshot() -> Callable[[str, str], None]:
         assert text == path.read_text(encoding="utf-8")
 
     return check
+
+
+@pytest.fixture
+def small_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lift `state.PAGE_MIN` so a test pages a little data with a tiny `page_chars` (N34)."""
+    monkeypatch.setattr("app.common.state.PAGE_MIN", 0)

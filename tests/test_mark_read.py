@@ -12,6 +12,7 @@ from app.common.db import connect
 from app.mcp.server import mcp
 from app.mcp.tools.fetch_new import render as fetch
 from app.mcp.tools.mark_read import mark_read
+from app.mcp.tools.posts import render_channel
 from app.mcp.tools.status import render as status
 
 pytestmark = pytest.mark.anyio
@@ -110,6 +111,25 @@ async def test_count_matches_status_and_hidden_posts_covered(db):
     assert await marks(db) == {econ: 7, rates: 3}
 
 
+@pytest.mark.parametrize("reading", [{"channels": ["rates_y"]}, {"group": "Финансы"}])
+async def test_duplicate_of_original_outside_reading_counted(db, reading):
+    """A12: a duplicate is hidden only when its original's channel is in the reading. Read alone,
+    it is given as `repost of` and `mark_read` by that cursor counts it; `status` (no filter)
+    still hides it while the original is unread."""
+    econ = await channel(db, "econ_x", ["Экономика"])
+    rates = await channel(db, "rates_y", ["Финансы"])
+    original = await post(db, econ, 1, "Оригинал.")
+    await post(db, rates, 5, "Оригинал.", dup_of=original)
+    assert await unread(db) == 1
+
+    out = await fetch(db, NOW, **reading)
+    assert "[rates_y/5] 11-24 23:17 · repost of econ_x/1\n" in out + "\n"
+    cursor = CURSOR.search(out.partition("\n")[0])[1]
+    assert await mark_read(db, cursor=cursor) == "OK: 1 channels advanced, 1 posts marked read"
+    assert await marks(db) == {rates: 5}
+    assert await unread(db) == 1
+
+
 async def hidden_and_albums(db, econ: int, rates: int) -> None:
     original = await post(db, econ, 1, "Оригинал.")
     await post(db, econ, 2, "", grouped_id=5, media_kind="photo")
@@ -162,6 +182,19 @@ async def test_before_date_and_group(db):
     assert await marks(db) == {econ: 3, china: 3}
 
 
+async def test_before_date_takes_last_post_of_equal_dates(db):
+    """N27: the mark is the channel's last post before the date; equal dates → higher msg_id."""
+    econ = await channel(db, "econ_x")
+    same = datetime(2026, 11, 23, 10, 0, tzinfo=UTC)
+    for msg_id in (1, 2, 3):
+        await post(db, econ, msg_id, date=same)
+    await post(db, econ, 4, date=datetime(2026, 11, 23, 20, 0, tzinfo=UTC))
+
+    out = await mark_read(db, before_date="2026-11-24")
+    assert out == "OK: 1 channels advanced, 3 posts marked read"
+    assert await marks(db) == {econ: 3}
+
+
 async def test_before_date_skips_unreadable_channels(db):
     """N6, N8: `before_date` neither moves nor counts the marks of channels that are not
     `active`/`error`; a cursor is not filtered by status."""
@@ -186,6 +219,19 @@ async def test_group_limits_a_cursor(db):
         await post(db, cid, 1)
     await mark_read(db, cursor=encode_cursor({econ: 1, china: 1}), group="Китай")
     assert await marks(db) == {china: 1}
+
+
+async def test_cursor_of_channel_posts_refused(db):
+    """N29: a `channel_posts` cursor is not a reading of the unread."""
+    econ = await channel(db, "econ_x")
+    await post(db, econ, 1)
+    cursor = CURSOR.search(await render_channel(db, NOW, "econ_x"))[1]
+    out = await mark_read(db, cursor=cursor)
+    assert out == (
+        "ERROR bad_cursor: the cursor is of channel_posts. "
+        "Pass the cursor of the last fetch_new page."
+    )
+    assert await marks(db) == {}
 
 
 async def test_digest_saved_once(db):

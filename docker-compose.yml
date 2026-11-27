@@ -73,11 +73,14 @@ services:
       - tgsession:/session
     healthcheck:
       # Age of state.last_pass < state.pass_stale_min; no pass yet counts as healthy.
+      # start_interval: first checks every 5 s, so `up --wait` in ops/deploy.sh and
+      # ops/restore.sh does not wait for `interval` (needs Docker Engine >= 25; N43).
       test: ["CMD", "python", "-m", "app.collector.health"]
       interval: 5m
       timeout: 10s
       retries: 2
       start_period: 1m
+      start_interval: 5s
     depends_on:
       postgres:
         condition: service_healthy
@@ -91,7 +94,25 @@ services:
     image: caddy:2.11.9
     restart: unless-stopped
     # HTTPS for MCP_DOMAIN; access rules in Caddyfile (docs/architecture/deploy.md).
-    # Secrets are empty without .env; ops/deploy.sh (1.9) refuses secrets under 32 chars.
+    # Secrets are empty without .env: the entrypoint refuses to start under 32 chars (A20),
+    # the same limit as ops/deploy.sh SECRET_MIN. `$$` defers the check to the container,
+    # so `docker compose config` works without .env. Then it runs `command`
+    # (= the CMD of caddy:2.11.9; re-check it when the image changes).
+    entrypoint:
+      - sh
+      - -c
+      - |
+        need() {
+          [ "$${#2}" -ge 32 ] || {
+            echo "caddy: $$1 is shorter than 32 characters; set it in .env (openssl rand -hex 24) and run ops/deploy.sh" >&2
+            exit 1
+          }
+        }
+        need MCP_PATH_SECRET "$$MCP_PATH_SECRET"
+        need MCP_TOKEN "$$MCP_TOKEN"
+        exec "$$@"
+      - caddy-entrypoint
+    command: ["caddy", "run", "--config", "/etc/caddy/Caddyfile", "--adapter", "caddyfile"]
     environment:
       MCP_DOMAIN: ${MCP_DOMAIN:-localhost}
       ALLOWED_IPS: ${ALLOWED_IPS:-160.79.104.0/21 153.61.208.0/20}

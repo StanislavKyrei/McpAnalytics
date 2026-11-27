@@ -242,6 +242,68 @@ async def test_dead_session_fails_pass(pool):
     assert pings.count == 0
 
 
+async def test_serve_reconnects_before_pass(pool):
+    ch = await channel(pool, "econ", 100)
+    client = FakeClient({100: posts(100, [1, 2])})
+    client.disconnect_after = 1  # the probe is answered, then the link drops (N20)
+    clock = FakeClock()
+    kw = {"joins": no_joins, "now": lambda: NOW, "passes": 1, "sleep": clock.sleep, "clock": clock}
+
+    await serve(client, pool, None, **kw)
+    assert client.connects == 0
+    assert await collected(pool, ch) == (0, "active", "ConnectionError", 0)
+    assert client.is_connected() is False
+
+    client.calls.clear()
+    await serve(client, pool, None, **kw)
+    assert client.connects == 1
+    assert client.names == ["GetUsersRequest", "GetHistoryRequest"]
+    assert await collected(pool, ch) == (2, "active", None, 2)
+    async with pool.connection() as conn:
+        assert (await get_state(conn, "last_pass"))["errors"] == {}
+
+
+async def test_connect_failure_fails_pass(pool):
+    ch = await channel(pool, "econ", 100)
+    client = FakeClient({100: posts(100, [1])})
+    client.connected = False
+    client.connect_fails = [OSError("network is unreachable: secret detail")]
+    joined = []
+
+    async def joins(tg, p):
+        joined.append(1)
+        return {}
+
+    pings = Pings()
+    assert await a_pass(client, pool, ping=pings, joins=joins) is True
+    assert client.connects == 1
+    assert client.calls == []
+    assert joined == []
+    assert await collected(pool, ch) == (0, "active", None, 0)
+    async with pool.connection() as conn:
+        assert await get_state(conn, "last_pass") == {
+            "at": NOW.isoformat(),
+            "new_posts": 0,
+            "errors": {},
+            "fatal": "OSError",
+            "net": True,
+        }
+        assert (await check(conn, NOW))[0] is False
+    assert pings.count == 0
+
+
+async def test_probe_connection_error_is_net(pool):
+    client = FakeClient()
+    client.disconnect_after = 0
+    pings = Pings()
+    assert await a_pass(client, pool, ping=pings) is True
+    assert client.names == ["GetUsersRequest"]
+    async with pool.connection() as conn:
+        last = await get_state(conn, "last_pass")
+    assert (last["fatal"], last["net"]) == ("ConnectionError", True)
+    assert pings.count == 0
+
+
 async def test_long_flood_on_probe_stops_pass(pool):
     ch = await channel(pool, "econ", 100)
     client = FakeClient({100: posts(100, [1])})

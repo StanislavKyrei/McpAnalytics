@@ -1,5 +1,5 @@
 now 2026-11-25 09:12 · last pass: never · flood: none · backup pulled: never, pull a dump (ops/pull-backup.sh)
-joins: 0 queued · 0/15 in 24 h · join flood: none
+joins: 0 queued · 0 to identify · 0/15 in 24 h · join flood: none
 unread 10 posts in 6 channels (ads hidden: 0) · full ≈ 11k chars · brief ≈ 4k · headlines ≈ 3k
   Россия 5: news_z 3, war_v 2
   Экономика 3: econ_x 2, rates_y 1
@@ -9,6 +9,6 @@ plan full: 3 parts of ≤ 5k chars
   part 1/3 ≈ 4k · Россия (1/2): #4
   part 2/3 ≈ 3k · Китай, no group: #2, #3, #6
   part 3/3 ≈ 5k · Россия (2/2), Экономика: #1, #5
-errors: none · collector idle > 60 min: yes
+errors: none · collector: no pass yet
 forecasts overdue 0
 memory: 0 topics need compaction · dossier 0/40 000
