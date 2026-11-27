@@ -7,6 +7,9 @@
 # Live database only: collector and mcp are stopped first and started again
 # afterwards (mcp applies newer migrations on start). The check database is not
 # used by the services, so they keep running. Never `down`, never `-v`.
+# Exit 1: a failed pg_restore is reported first ("pg_restore failed; ...
+# unchanged"); a successful one with unhealthy services after the start ->
+# "restore done; services not healthy: see docker compose ps / logs".
 set -euo pipefail
 
 APP_DIR=$(cd "$(dirname "$0")/.." && pwd)
@@ -55,14 +58,22 @@ ok=1
 docker compose exec -T postgres pg_restore -U "$DB_USER" -d "$db" --clean --if-exists \
   --single-transaction <"$dump" || ok=0
 
+healthy=1
 if [ "$db" = "$LIVE_DB" ]; then
   step "start again (up to ${WAIT_TIMEOUT_S}s)"
   docker compose up -d --wait --wait-timeout "$WAIT_TIMEOUT_S" || {
+    healthy=0
     docker compose ps
-    die "not healthy in ${WAIT_TIMEOUT_S}s; see: docker compose logs --tail 50 mcp"
   }
 fi
-[ "$ok" = 1 ] || die "pg_restore failed; $db is unchanged (one transaction)"
+# The pg_restore result comes first: it says whether the database was replaced.
+if [ "$ok" != 1 ]; then
+  echo "ERROR: pg_restore failed; $db is unchanged (one transaction)" >&2
+  [ "$healthy" = 1 ] ||
+    echo "ERROR: services not healthy either: see docker compose ps / logs" >&2
+  exit 1
+fi
+[ "$healthy" = 1 ] || die "restore done; services not healthy: see docker compose ps / logs"
 
 psql -d "$db" -c "SELECT (SELECT count(*) FROM channels) AS channels, (SELECT count(*) FROM posts) AS posts"
 if [ "$db" != "$LIVE_DB" ]; then

@@ -53,4 +53,4 @@ Keep this file current: the `/auto` checker and the implementer pick test files 
 - A22 Ops scripts checked only with `bash -n`
 - A24 No real Telegram, Caddy matchers, volume or client tests
 - A27 `echo` is part of the tool set the tests fix
-- A28 Tests ~7 200 lines, more than the code
+- A28 Tests ~8 700 lines, more than the code

@@ -38,6 +38,5 @@ The only place the schema changes (Hard rule 7). Plain SQL, one file per change;
 - Test fixtures must obey `005`: a closed forecast needs `closed_at`, a channel's dossier row or forecast a post of that channel.
 
 ## Known issues
-- A4 `posts_tsv_idx`, `posts_trgm_idx` unused by `SEARCH`
 - A21 `tsv` has no Ukrainian configuration
 - A23 `tool_calls`, `digests` grow without cleanup

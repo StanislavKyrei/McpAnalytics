@@ -5,7 +5,7 @@ Config, DB connections, migration runner, `state` access, channel target parser,
 
 ## Files
 - `config.py` — `Config` (frozen; `database_url`, `tg_api_hash`, `healthcheck_url` out of `repr`), `load(env)`: `DATABASE_URL` required, empty values count as unset.
-- `db.py` — `make_pool` (closed pool, `POOL_MIN` 1, `POOL_MAX` 4), `connect` (one connection outside the pool: migrations, `LISTEN`, CLI, healthcheck).
+- `db.py` — `make_pool` (closed pool, `POOL_MIN` 1, `POOL_MAX` 4, `check=check_connection`: a connection killed by a DB restart is replaced before hand-out, N41), `connect` (one connection outside the pool: migrations, `LISTEN`, CLI, healthcheck).
 - `migrate.py` — `files`, `pending` (read-only), `migrate` (`LOCK_ID` 7301, `CREATE_TABLE` for `schema_migrations`); run by `app/mcp/__main__.py` and `python -m app.common.migrate`.
 - `state.py` — `DEFAULTS` (every key), `get_state`, `set_state`; `PAGE_MIN` (2000, a check of `page_chars`, not a key) and `get_page_chars` (the one reader of `page_chars`: below `PAGE_MIN` → `ToolError(server_error)`, N34).
 - `targets.py` — `Target`, `parse`, `invite_hash`, `add_target`; SQL `FIND`, `ADD`, `SET_SIDE`, `ADD_GROUP`; `NOTIFY`; regexes `LINK`, `USERNAME`, `HASH`.
@@ -50,4 +50,3 @@ Config, DB connections, migration runner, `state` access, channel target parser,
 ## Known issues
 - A1 `page_chars` 40 000 not checked against the real chat limit
 - A3 default page sizes give ~9 `full` pages a day
-- N41 pool has no connection check: dead after DB restart

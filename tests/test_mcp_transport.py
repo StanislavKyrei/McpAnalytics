@@ -1,5 +1,6 @@
 """The tool set through the in-memory MCP client, `echo`, and the `tool_calls` log of `logged`."""
 
+import logging
 import re
 
 import pytest
@@ -259,6 +260,25 @@ def test_strip_texts_hides_invites_everywhere():
     }
 
 
+def test_strip_texts_hides_short_and_tg_invites():
+    """N40: `+HASH` at the start or after a space and `tg://join?invite=HASH` are hidden too;
+    `C++` and phone numbers are kept."""
+    args = {
+        "channel": "+AbCdEfGhIj12",
+        "channels": ["econ_x", "tg://join?invite=SECRETb2", "TG://JOIN?INVITE=SECRET-c3"],
+        "query": "join +SECRETd4_x or\n+SECRETe5 · C++ +7 999 1+SECRET",
+        "items": [{"ref": "econ_x/1", "topic": "see tg://join?invite=H&x=1"}],
+    }
+    out = strip_texts(args)
+    assert "SECRET" not in str(out).replace("1+SECRET", "")
+    assert out == {
+        "channel": "+<hidden>",
+        "channels": ["econ_x", "tg://join?invite=<hidden>", "TG://JOIN?INVITE=<hidden>"],
+        "query": "join +<hidden> or\n+<hidden> · C++ +7 999 1+SECRET",
+        "items": [{"ref": "econ_x/1", "topic": "see tg://join?invite=<hidden>&x=1"}],
+    }
+
+
 INVITE_CALLS = {
     "channel_posts": {"channel": "https://t.me/+SECRETa1"},
     "fetch_new": {"channels": ["econ_x", "t.me/joinchat/SECRETb2"]},
@@ -291,8 +311,9 @@ async def test_logged_texts_and_exception(db_commit, monkeypatch):
 
     async with make_pool(db_commit) as pool:
         monkeypatch.setattr(server, "_pool", pool)
-        with pytest.raises(ValueError):
+        with pytest.raises(RuntimeError, match=r"^boom failed \(ValueError\)$") as err:
             await logged("boom")(boom)(channel="econ_x", text="memory text")
+        assert err.value.__cause__ is None and err.value.__suppress_context__
         assert await logged("fine")(fine)(channel="econ_x", digest="digest text") == "OK: done"
     assert await calls(db_commit) == [
         ("boom", {"channel": "econ_x"}, None, False, True),
@@ -337,3 +358,41 @@ async def test_db_error_text_hidden(mcp_db):
     for leak in ("channels_status_check", "check constraint", "violates", "xxxx"):
         assert leak not in text
     assert await calls(mcp_db) == [("broken", {}, None, False, True)]
+
+
+SECRET = "secret-value-42"
+UNIQUE = (
+    "INSERT INTO state (key, value) VALUES (%s, '1')",
+    "UniqueViolation",
+    "state_pkey",
+)
+CHECK = (
+    "INSERT INTO channels (username, status) VALUES (%s, 'gone')",
+    "CheckViolation",
+    "channels_status_check",
+)
+
+
+@pytest.mark.parametrize(("sql", "cls", "constraint"), [UNIQUE, CHECK], ids=["unique", "check"])
+async def test_db_error_not_in_log(mcp_db, caplog, sql, cls, constraint):
+    """N19: a DB error in a tool logs `tool <name> failed: <Class>` and frames, never its text,
+    `DETAIL` or row values; neither the SDK's own crash log nor the client sees them."""
+
+    async def broken(conn) -> str:
+        await conn.execute(sql, (SECRET,))
+        await conn.execute(sql, (SECRET,))  # UNIQUE fails here, CHECK on the first
+        return "OK"
+
+    caplog.set_level(logging.ERROR)
+    t = MCPServer(name="t", lifespan=server.lifespan)
+    t.add_tool(logged("broken")(broken), structured_output=False)
+    async with Client(t) as c:
+        res = await c.call_tool("broken", {})
+    assert res.is_error
+    text = " ".join(getattr(part, "text", "") for part in res.content)
+    assert await calls(mcp_db) == [("broken", {}, None, False, True)]
+    ours = [r.getMessage() for r in caplog.records if r.name == "app.mcp.calllog"]
+    assert len(ours) == 1 and ours[0].startswith(f"tool broken failed: {cls}\n")
+    assert "in broken" in ours[0] and "in wrapper" in ours[0]
+    for leak in (SECRET, "DETAIL", "violates", "duplicate key", constraint):
+        assert leak not in caplog.text and leak not in text

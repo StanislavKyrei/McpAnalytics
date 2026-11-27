@@ -106,6 +106,20 @@ async def test_pool_and_connect(db_commit):
         assert await cur.fetchone() == (1,)
 
 
+async def test_pool_replaces_dead_connection(db_commit):
+    """N41: an idle connection killed on the server (DB restart) is not handed out."""
+    async with make_pool(db_commit) as pool:
+        async with pool.connection() as conn:
+            pid = conn.info.backend_pid
+        async with await connect(db_commit, autocommit=True) as admin:
+            cur = await admin.execute("SELECT pg_terminate_backend(%s, 5000)", (pid,))
+            assert await cur.fetchone() == (True,)
+        async with pool.connection() as conn:
+            cur = await conn.execute("SELECT 1")
+            assert await cur.fetchone() == (1,)
+            assert conn.info.backend_pid != pid
+
+
 def test_config_from_env():
     cfg = load({"DATABASE_URL": "postgresql://u:secret@h/d", "TG_API_ID": "123", "TG_API_HASH": ""})
     assert (cfg.tg_api_id, cfg.tg_api_hash, cfg.healthcheck_url) == (123, None, None)

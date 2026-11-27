@@ -5,7 +5,7 @@
 
 ## Files
 - `server.py` — `mcp` (`MCPServer`, `INSTRUCTIONS`), `lifespan` + `pool()` (one `make_pool`), `mcp.add_tool(logged("<name>")(fn), annotations=…, structured_output=False)` with `READ_ONLY`, `WRITES`, `CHANNEL_ADMIN`; `healthz` (`HEALTHZ_TIMEOUT_S`); `build_app` (stateless JSON). `__main__.py`: `migrate()`, then uvicorn on `PORT` without access log.
-- `calllog.py` — `logged`, `strip_texts` (drops `TEXT_KEYS` also in nested dicts, a `target` or `targets` element that is not a username → `HIDDEN`, an invite hash in any other string → `<hidden>` by `INVITE_RE` via `_scrub`, recursively), `_insert`, `ERROR_LINE` (`ok`). `errors.py` — `tool_errors`, re-exports `ToolError`, `CODES`.
+- `calllog.py` — `logged`, `strip_texts` (drops `TEXT_KEYS` also in nested dicts, a `target` or `targets` element that is not a username → `HIDDEN`, an invite hash in any other string → `<hidden>` by `INVITE_RE` (`t.me/+…`, `t.me/joinchat/…`, `tg://join?invite=…`, `+HASH` at the start or after whitespace with a letter, N40; `HASH` from `targets`) via `_scrub`, recursively), `_insert`, `ERROR_LINE` (`ok`). `errors.py` — `tool_errors`, re-exports `ToolError`, `CODES`.
 - `formatters.py` — pure, no DB: `post_head`, `post_block` (text lines quoted by `quote`, `QUOTE` = `> `, N30), `post_text`, `cut`, `media_of`, `count`, `spaced`, `page_header`, `Page` (budget `state.page_chars`), `ok`, `SEP`.
 - `parts.py` — pure, no DB: the plan of parts for `status` (plan P3 «План»): `layout(channels, mode, part_chars)` → `Part` (chars, labels, ids, alone), `plan_lines(channels, mode, part_chars, max_parts)` (none for one part or nothing unread; «does not fit» lists every mode in `chars` key order); input = `Channel` protocol (`status.Unread` fits); `NO_GROUP`.
 - `memory_common.py` — `norm_topic`, `FORECASTS`/`SHIFTS` + `virtual_topic`, `topic_sizes` (`_SIZES`), `similar_titles` (SQL `SIMILAR`, threshold `state.topic_similar`; `remember`, `memory_read`), `dossier_size`, `forecast_scores`, `score_text`, `forecast_heads`.
@@ -30,14 +30,14 @@
 - Hard rule 4: no Telegram import; writes only in `mark_read`, `remember`, `memory_rewrite`, `channels` (`DROP_GROUPS` is the one `DELETE`: `set_groups` replace). Hard rule 5: `remember._post` (`ref_wrong_channel`); a `note` goes only to `_global`.
 - Hard rule 6: `ADVANCE` moves only forward; `memory_rewrite._card` checks `version`; repeated `remember` items, digests, cards and summaries write nothing.
 - Hard rule 8: reading tools, `remember`, `channels` stay within `page_chars` by `Page` or `cut`; they read it only by `state.get_page_chars` (below `PAGE_MIN` → `server_error`; `remember` reads it before any write, N34); `mark_read`, `memory_rewrite` answer short `OK` lines; `echo` excepted. Hard rule 9: dates only via `app/common/dates.py`.
-- Every call → `tool_calls` by `logged` with `strip_texts` (no texts, invites in `target`/`targets` → `hidden`, an invite hash in any other argument → `<hidden>`; Hard rule 3); the SDK hides exception text from the client, psycopg errors included (`test_exception_text_hidden`, `test_db_error_text_hidden`), but logs the full traceback (N19).
+- Every call → `tool_calls` by `logged` with `strip_texts` (no texts, invites in `target`/`targets` → `hidden`, an invite hash in any other argument → `<hidden>`; Hard rule 3); the SDK hides exception text from the client, psycopg errors included (`test_exception_text_hidden`, `test_db_error_text_hidden`). A tool exception reaches the `mcp` log only as `tool <name> failed: ` + `errors.trace` (class and frames, no text, no `DETAIL` row values); `logged` re-raises it as `RuntimeError("<name> failed (<Class>)") from None`, so the SDK's own traceback has no cause chain either (N19, `test_db_error_not_in_log`).
 
 ## How to change
 - Tool or argument: recipe 3; sample `status` + `tests/test_status.py` `test_full_snapshot`; register in `server.py`, add to `test_tools_and_annotations`, `EVERY_TOOL` and the `tools/list` set in `tests/test_mcp_http.py`; `guide.md` sections. Run the tool's file (`tests/CLAUDE.md`) + `tests/test_mcp_transport.py`.
 - Format: recipe 4; sample `post_head` + `tests/test_formatters.py` `test_post_head_snapshot`; `UPDATE_SNAPSHOTS=1` only with the concept section. Memory: recipe 7; `_dossier` + `tests/test_remember.py` `test_item_errors`. Shared fragments, `formatters`, `memory_common` → full suite.
 
 ## Traps
-- Order is `logged(name)(tool_errors(fn))`: a `ToolError` is an answer, so the call commits (writes before the raise stay) with `ok=false`; another exception rolls back and logs `ok=false`. Validate before writing. `ok` is false for any line matching `calllog.ERROR_LINE` (`ERROR` or `<n>. ERROR`, A14).
+- Order is `logged(name)(tool_errors(fn))`: a `ToolError` is an answer, so the call commits (writes before the raise stay) with `ok=false`; another exception rolls back, logs `ok=false` and leaves `logged` as a `RuntimeError` (the original only in the `mcp` log, as `trace`). Validate before writing. `ok` is false for any line matching `calllog.ERROR_LINE` (`ERROR` or `<n>. ERROR`, A14).
 - `remember.save` runs each item in a savepoint (`conn.transaction()`; the `state` reads before the loop opened the transaction, so it nests): a `ToolError` or a `psycopg.Error` rolls back only that item, the others commit; a DB error becomes `<n>. ERROR server_error: item failed on the server (<Class>). Retry it once.` (N39). Other exceptions still roll back the whole call. A broken connection fails every later item too and then `logged`.
 - `logged` imports `server.pool` late (circular) and drops `conn` from the schema via `__signature__`; calls the SDK rejects are not logged. Without `structured_output=False` every answer goes out twice.
 - Private helpers cross modules: `fetch_new._selected` (`mark_read`, `search`), `_Channel`, `_Post`, `_info`, `_links`, `_block` (`posts`); `posts.MIN_BLOCK` (`search`); `memory_read.TOPIC_ROWS` (`memory_rewrite`); `status._at`, `_clock`, `JOINED_24H` (`channels`); `app/cli/memory.py` uses `memory_read` `CARDS`, `NAMES`, `_card`, `_index`, `_topic`, `_forecasts`; `app/cli/guide.py` uses `split`, `source`.
@@ -49,6 +49,4 @@
 - A3 ~600 posts a day give ~9 `full` pages
 - A19 post text can drive `channels` writes without confirmation
 - A27 `echo` still registered, ignores `page_chars`
-- N19 tool exception traceback with DB data in the `mcp` log
 - N35 `status`/`channels`/`remember` cut, not paged
-- N40 `+HASH`, `tg://join` hashes reach `tool_calls`
