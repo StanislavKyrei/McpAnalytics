@@ -52,3 +52,6 @@ The header comment of each script is its usage doc. None was ever run live; ever
 - A22 checked only by `bash -n`; none ever run live
 - A23 no MCP uptime check; no cleanup of `tool_calls`, `digests`
 - A24 not in `tests/` or CI; `Caddyfile` only `caddy validate`
+- N42 `deploy.sh` leaves old images; disk fills
+- N43 collector healthcheck has no `start_interval`
+- N44 `restore.sh` hides the `pg_restore` result

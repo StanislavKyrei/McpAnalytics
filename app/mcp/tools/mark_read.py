@@ -25,7 +25,9 @@ from app.mcp.tools.status import DUP_HIDDEN, POST_KEY, READABLE, READER
 # that were unread. A cursor mark above a channel's newest post is lowered to it, so a forged or
 # stale cursor cannot pre-mark posts that have not arrived yet; `LEAST` ignores NULL, so a channel
 # without posts counts as newest 0 and is not moved (N13). `before_date` moves only `READABLE`
-# channels (N6, N8); the cursor branch is not filtered (it holds `fetch_new` channels).
+# channels (N6, N8); the cursor branch is not filtered (it holds `fetch_new` channels). Its mark is
+# the channel's last post dated before the date, one backward step of `posts_ch_date_idx` per
+# channel (N27): a channel's msg_id grows with the date.
 ADVANCE = f"""
 WITH wanted AS (
   SELECT k.channel_id,
@@ -33,9 +35,13 @@ WITH wanted AS (
            (SELECT max(p.msg_id) FROM posts p WHERE p.channel_id = k.channel_id), 0)) AS mark
   FROM unnest(%(ids)s::bigint[], %(marks)s::bigint[]) AS k(channel_id, mark)
   UNION ALL
-  SELECT p.channel_id, max(p.msg_id) FROM posts p JOIN channels c ON c.id = p.channel_id
-  WHERE p.date < %(before)s::timestamptz AND {READABLE}
-  GROUP BY p.channel_id
+  SELECT c.id, l.msg_id FROM channels c
+  CROSS JOIN LATERAL (
+    SELECT p.msg_id FROM posts p
+    WHERE p.channel_id = c.id AND p.date < %(before)s::timestamptz
+    ORDER BY p.date DESC, p.msg_id DESC LIMIT 1
+  ) l
+  WHERE {READABLE}
 ),
 target AS (
   SELECT w.channel_id, COALESCE(r.read_until_id, 0) AS old, w.mark AS new

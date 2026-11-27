@@ -292,7 +292,9 @@ async def test_db_error_text_hidden(mcp_db):
     """N15: a real `CheckViolation` answers `isError` without the psycopg text or constraint."""
 
     async def broken(conn) -> str:
-        await conn.execute("INSERT INTO cards (text, head) VALUES (repeat('x', 4000), 'h')")
+        await conn.execute(
+            "INSERT INTO channels (username, status) VALUES (repeat('x', 40), 'gone')"
+        )
         return "OK"
 
     t = MCPServer(name="t", lifespan=server.lifespan)
@@ -301,6 +303,6 @@ async def test_db_error_text_hidden(mcp_db):
         res = await c.call_tool("broken", {})
     assert res.is_error
     text = " ".join(getattr(part, "text", "") for part in res.content)
-    for leak in ("cards_text_check", "check constraint", "violates", "xxxx"):
+    for leak in ("channels_status_check", "check constraint", "violates", "xxxx"):
         assert leak not in text
     assert await calls(mcp_db) == [("broken", {}, None, False, True)]

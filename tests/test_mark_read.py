@@ -162,6 +162,19 @@ async def test_before_date_and_group(db):
     assert await marks(db) == {econ: 3, china: 3}
 
 
+async def test_before_date_takes_last_post_of_equal_dates(db):
+    """N27: the mark is the channel's last post before the date; equal dates → higher msg_id."""
+    econ = await channel(db, "econ_x")
+    same = datetime(2026, 11, 23, 10, 0, tzinfo=UTC)
+    for msg_id in (1, 2, 3):
+        await post(db, econ, msg_id, date=same)
+    await post(db, econ, 4, date=datetime(2026, 11, 23, 20, 0, tzinfo=UTC))
+
+    out = await mark_read(db, before_date="2026-11-24")
+    assert out == "OK: 1 channels advanced, 3 posts marked read"
+    assert await marks(db) == {econ: 3}
+
+
 async def test_before_date_skips_unreadable_channels(db):
     """N6, N8: `before_date` neither moves nor counts the marks of channels that are not
     `active`/`error`; a cursor is not filtered by status."""

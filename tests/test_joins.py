@@ -7,18 +7,21 @@ from types import SimpleNamespace
 
 import pytest
 from telethon.errors import (
+    ChannelInvalidError,
     ChannelPrivateError,
     ChannelsTooMuchError,
     FloodWaitError,
     InviteHashExpiredError,
     InviteRequestSentError,
     UsernameNotOccupiedError,
+    UserNotParticipantError,
 )
 from telethon.tl.types import ChannelForbidden, ChatInvite, ChatInviteAlready, PhotoEmpty
 
 from app.collector import joins, poll
 from app.collector.joins import (
     CLOSED,
+    DUPLICATE,
     EXPIRED,
     OTHER,
     REQUESTED,
@@ -283,11 +286,51 @@ async def test_invites_already_member_import_and_request(pool):
 
     client.calls.clear()
     assert await run(client, pool, NOW + timedelta(hours=3)) == {}
+    assert client.names == []  # checked at +2 h: next check after recheck_hours (N24)
+
+    assert await run(client, pool, NOW + timedelta(hours=8)) == {}
     assert client.names == ["CheckChatInviteRequest"]  # the request is not sent again
 
     approved = True
-    await run(client, pool, NOW + timedelta(hours=4))
+    await run(client, pool, NOW + timedelta(hours=14))
     assert (await row(pool, closed))[:3] == ("active", None, 3)
+
+
+async def test_pending_request_survives_transient_error_and_is_checked_once_per_recheck(pool):
+    ch = await add(pool, invite=f"+{SECRET}", status="joining")
+    async with pool.connection() as conn:
+        await conn.execute("UPDATE channels SET error = %s WHERE id = %s", (REQUESTED, ch))
+    client = FakeClient()
+    down = True
+
+    def check(r):
+        if down:
+            raise ConnectionError("reset")
+        return ChatInvite(
+            title="t", photo=PhotoEmpty(id=0), participants_count=0, color=0, request_needed=True
+        )
+
+    client.handlers |= {
+        "CheckChatInviteRequest": check,
+        "ImportChatInviteRequest": lambda r: pytest.fail("the request is sent again"),
+    }
+    assert await run(client, pool) == {f"#{ch}": "ConnectionError"}
+    assert (await row(pool, ch))[:2] == ("joining", REQUESTED)  # N24: not overwritten
+
+    down = False
+    client.calls.clear()
+    assert await run(client, pool, NOW + timedelta(hours=1)) == {}
+    assert client.names == ["CheckChatInviteRequest"]  # failed check: checked again, no import
+    assert (await row(pool, ch))[:2] == ("joining", REQUESTED)
+
+    client.calls.clear()
+    assert await run(client, pool, NOW + timedelta(hours=2)) == {}
+    assert client.names == []  # checked within recheck_hours
+
+    client.calls.clear()
+    assert await run(client, pool, NOW + timedelta(hours=7)) == {}
+    assert client.names == ["CheckChatInviteRequest"]  # recheck_hours (6) passed
+    assert (await row(pool, ch))[:2] == ("joining", REQUESTED)
 
 
 async def test_back_channel_keeps_read_marks_and_loads_above_collected(pool):
@@ -356,6 +399,47 @@ async def test_known_channel_checked_before_invite(pool):
     assert await one(pool, flags, (closed,)) == ("error", CLOSED, False, None)
 
 
+async def test_lost_tg_id_goes_username_then_invite_then_closed(pool):
+    renamed = await add(pool, "renamed", tg_id=1)  # stale access_hash, still a member
+    left = await add(pool, "left", tg_id=2)  # forbidden by tg_id, public by name: joins
+    invited = await add(pool, invite="+HASHA", tg_id=3)
+    gone = await add(pool, tg_id=4)
+    waits = await add(pool, "waits", tg_id=5)  # over resolve_per_pass
+    async with pool.connection() as conn:
+        await set_state(conn, "resolve_per_pass", 2)
+    client = FakeClient()
+    telegram = Telegram(client, {"renamed": 1, "left": 2, "waits": 5}, members={1, 5})
+
+    def get(r):
+        tg_id = r.id[0].channel_id
+        if tg_id == 2:
+            return SimpleNamespace(chats=[ChannelForbidden(id=tg_id, access_hash=0, title="x")])
+        raise ChannelInvalidError(r)
+
+    def resolve(r):  # a new access_hash
+        tg_id = telegram.names[r.username]
+        chat = tg_channel(tg_id, r.username, left=tg_id not in telegram.members)
+        chat.access_hash = tg_id * 100
+        return SimpleNamespace(chats=[chat], users=[])
+
+    client.handlers |= {
+        "GetChannelsRequest": get,
+        "ResolveUsernameRequest": resolve,
+        "CheckChatInviteRequest": lambda r: ChatInviteAlready(chat=tg_channel(3)),
+    }
+    assert await run(client, pool) == {f"#{gone}": CLOSED}
+    assert client.names.count("ResolveUsernameRequest") == 2
+    assert client.names.count("CheckChatInviteRequest") == 1
+    assert await row(pool, renamed) == ("active", None, 1, 100, 0, None)
+    assert await row(pool, left) == ("active", None, 2, 200, 0, NOW)
+    assert await row(pool, invited) == ("active", None, 3, 30, 0, None)
+    assert await row(pool, gone) == ("error", CLOSED, 4, 40, 0, None)
+    assert await row(pool, waits) == ("new", None, 5, 50, 0, None)  # waits without an error
+
+    assert await run(client, pool, NOW + timedelta(minutes=20)) == {}
+    assert await row(pool, waits) == ("active", None, 5, 500, 0, None)
+
+
 async def test_errors_are_fixed_texts_without_invite_hash(pool, caplog):
     expired = await add(pool, invite=f"https://t.me/+{SECRET}1")
     too_many = await add(pool, invite=f"https://t.me/+{SECRET}2")
@@ -401,6 +485,29 @@ async def test_errors_are_fixed_texts_without_invite_hash(pool, caplog):
     async with pool.connection() as conn:
         assert SECRET not in str(await get_state(conn, "join_flood_until"))
         assert await get_state(conn, "flood_until") is None
+
+
+async def test_second_row_of_one_channel_is_a_duplicate(pool, caplog):
+    first = await add(pool, "econ")
+    second = await add(pool, invite=f"https://t.me/+{SECRET}")  # the same channel (N23)
+    client = FakeClient({100: [message(100, 1, "post")]})
+    Telegram(client, {"econ": 100}, members={100})
+    client.handlers["CheckChatInviteRequest"] = lambda r: ChatInviteAlready(
+        chat=tg_channel(100, "econ")
+    )
+    caplog.set_level(logging.DEBUG)
+
+    text = DUPLICATE.format(id=first)
+    assert text == f"дубль канала #{first}"
+    assert await run(client, pool) == {f"#{second}": text}
+    assert await row(pool, first) == ("active", None, 100, 1000, 1, None)
+    assert await row(pool, second) == ("error", text, None, None, 0, None)
+    assert SECRET not in caplog.text
+
+    client.calls.clear()
+    assert await run(client, pool, NOW + timedelta(hours=1)) == {}
+    assert "CheckChatInviteRequest" not in client.names  # the next pass leaves it alone
+    assert (await row(pool, second))[:2] == ("error", text)
 
 
 async def test_transient_errors_keep_queue_and_retry(pool, caplog):
@@ -538,12 +645,13 @@ async def test_failed_leave_keeps_member_and_others_leave(pool):
     assert await one(pool, flags, (broken,)) == ("archived", False, None)
 
 
-async def test_leave_of_closed_channel_counts_as_left(pool, caplog):
+@pytest.mark.parametrize("error", [ChannelPrivateError, UserNotParticipantError])
+async def test_leave_of_closed_channel_counts_as_left(pool, caplog, error):
     closed = await add(pool, "closed", status="archived", tg_id=1, member=True)
     client = FakeClient()
 
     def leave(r):
-        raise ChannelPrivateError(r)
+        raise error(r)  # closed for the account (N16) or already left (N21)
 
     client.handlers["LeaveChannelRequest"] = leave
     with caplog.at_level(logging.INFO, logger=joins.__name__):

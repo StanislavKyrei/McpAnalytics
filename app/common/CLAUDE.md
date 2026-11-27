@@ -12,7 +12,7 @@ Config, DB connections, migration runner, `state` access, channel target parser,
 - `refs.py` — `ref_of`, `find_refs`, `resolve_ref`, `resolve_channel`; `GLOBAL` (`_global` → `None`); `BY_USERNAME` (current username, then `old_usernames`).
 - `cursor.py` — `encode_cursor`, `read_cursor` (marks + page), `decode_cursor`; page key `PAGE`.
 - `dates.py` — `local_tz` (`state.timezone`), `parse_local`, `show`, `show_short`, `show_day`.
-- `errors.py` — `ToolError`, `CODES`; re-exported by `app/mcp/errors.py`, also used by `app/cli/memory.py`.
+- `errors.py` — `ToolError`, `CODES`; re-exported by `app/mcp/errors.py`, also used by `app/cli/memory.py`. `trace(e)`: class name + `traceback.format_tb` frames, no exception text or chained causes (crash logs: `app/collector/__main__.py`).
 
 ## Contracts
 - Ref format (`username/N`, `c/<tg_id>/N`) and cursor format (module docstrings) are kept in memory rows and open chats: old forms must keep parsing (a cursor without `p` is accepted). Concept «MCP-сервер» → «Общие правила».
@@ -21,14 +21,14 @@ Config, DB connections, migration runner, `state` access, channel target parser,
 - `NOTIFY` (`channel_changed`) = `app/collector/poll.py` `CHANNEL`; lock 7301 here, 7302 is `poll.LOCK_ID`; the collector starts only when `pending()` is empty.
 - Connections: `POOL_MAX` per process (mcp, collector) + collector `LISTEN` + test workers must fit postgres `max_connections=20` (`docker-compose.yml`).
 - `state` readers (r) and writers (w); only `flood_until`, `join_flood_until`, `last_pass`, `last_recheck_at`, `guide`, `backup_pulled_at` are written by code, tunables only by hand SQL:
-  - collector: `tg.py` `Tg.create` r `request_gap_s`, `flood_wait_max_s`, `flood_extra_s`, `flood_retries`, `flood_until`, `join_flood_until`, w (`_stop`) `flood_until`, `join_flood_until`; `poll.py` r `poll_minutes`, `batch_size`; `joins.py` r `history_days`, `batch_size`, `join_per_pass`, `join_per_day`, `resolve_per_pass`; `recheck.py` r `recheck_hours`, `recheck_days`, r/w `last_recheck_at`; `dedup.py` r `dup_window_days`, `dup_similarity`; `store.py` `write_last_pass` w `last_pass`; `health.py` r `last_pass`, `pass_stale_min`.
+  - collector: `tg.py` `Tg.create` r `request_gap_s`, `flood_wait_max_s`, `flood_extra_s`, `flood_retries`, `flood_until`, `join_flood_until`, w (`_stop`) `flood_until`, `join_flood_until`; `poll.py` r `poll_minutes`, `batch_size`; `joins.py` r `history_days`, `batch_size`, `join_per_pass`, `join_per_day`, `resolve_per_pass`, `recheck_hours` (pending join requests, N24); `recheck.py` r `recheck_hours`, `recheck_days`, r/w `last_recheck_at`; `dedup.py` r `dup_window_days`, `dup_similarity`; `store.py` `write_last_pass` w `last_pass`; `health.py` r `last_pass`, `pass_stale_min`.
   - mcp: `page_chars` — `status`, `fetch_new`, `posts`, `search`, `channels`, `memory_read`, `remember`, `guide`; `mode_chars` — `fetch_new`, `posts`, `status`; `part_chars`, `parts_max` — `status`; `page_per_channel` — `fetch_new`; `join_per_day` — `channels`, `status`; `join_per_pass` — `channels`; `join_flood_until` (r only) — `channels`, `status`; `status` r `last_pass`, `flood_until`, `backup_pulled_at`, `pass_stale_min`, `topic_soft`, `dossier_channel_max`; `memory_read` r `topic_soft`, `dossier_channel_max`; `remember` `_limits` r `entry_max`, `topic_similar`, `topic_soft`, `topic_max`, `dossier_warn`, `dossier_channel_max`; `memory_rewrite` r `card_max`, `head_max`, `topic_max`; `memory_common.py` `forecast_scores` r `forecast_min`; `tools/guide.py` r `guide`.
   - `dates.local_tz` r `timezone`; `app/cli/guide.py` r/w/delete `guide`; `app/cli/memory.py` r `topic_soft`, `dossier_channel_max`; `ops/pull-backup.sh` w `backup_pulled_at` (`psql`).
 
 ## Invariants
 - Hard rule 2: secrets never in `repr` (`Config` fields, `Target.invite`).
 - Hard rule 3: invite text never in errors — `parse` raises `ValueError(BAD)` without the input; `resolve_ref` / `resolve_channel` never echo unparsed input.
-- Hard rule 6: `add_target` finds by `lower(username)` or invite hash, keeps status and `history_days` (written only to a new row; the CSV import passes none), only adds groups; `migrate` records each version once.
+- Hard rule 6: `add_target` finds by `lower(username)` or invite hash, keeps status and `history_days` (written only to a new row; the CSV import passes none), only adds groups; a row a concurrent add commits between `FIND` and `ADD` counts as known (`ADD … ON CONFLICT DO NOTHING`, then `FIND` again; N23); `migrate` records each version once.
 - Hard rule 7: `migrate` runs each file in its own transaction; a failing file rolls back whole, earlier ones stay.
 - Hard rule 9: `dates` parses and shows `state.timezone`, returns UTC; a naive datetime counts as UTC.
 - MCP tool error line `ERROR <code>: <what>. <todo>.` is built only by `ToolError` (`app/mcp/tools/diag.py` `echo` writes its own).
@@ -50,5 +50,5 @@ Config, DB connections, migration runner, `state` access, channel target parser,
 ## Known issues
 - A1 `page_chars` 40 000 not checked against the real chat limit
 - A3 default page sizes give ~9 `full` pages a day
-- A15 `card_max`/`head_max` duplicate DB `CHECK`; raising them breaks writes
-- A17 refs inside card texts are not checked by DB
+- N29 `cursor.py` keeps no kind or filter of the reading
+- N41 pool has no connection check: dead after DB restart

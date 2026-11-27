@@ -21,6 +21,7 @@ ORDER BY id LIMIT 1
 ADD = """
 INSERT INTO channels (username, invite, side, history_days)
 VALUES (%(username)s, %(invite)s, %(side)s, %(history_days)s)
+ON CONFLICT DO NOTHING
 RETURNING id, COALESCE(username, title, '#' || id)
 """
 SET_SIDE = "UPDATE channels SET side = %s WHERE id = %s"
@@ -77,7 +78,8 @@ async def add_target(
     """(id, name, added): a channel known by `lower(username)` or invite hash, else a new row
     with status `new` and `history_days`. A known one keeps its status and `history_days` and
     gets a non-empty `side`; `groups` are added, never removed. The name is never the invite.
-    No `NOTIFY`: the caller sends it."""
+    A row a concurrent add commits between `FIND` and `ADD` counts as known (`ON CONFLICT DO
+    NOTHING`, then `FIND` again). No `NOTIFY`: the caller sends it."""
     keys = {
         "username": target.username,
         "invite": target.invite,
@@ -85,12 +87,13 @@ async def add_target(
         "history_days": history_days,
     }
     found = await (await conn.execute(FIND, keys)).fetchone()
-    if found:
-        channel_id, name = found
+    added = None if found else await (await conn.execute(ADD, keys)).fetchone()
+    if added:
+        channel_id, name = added
+    else:  # known, or committed by a concurrent add after FIND (N23): found again
+        channel_id, name = found or await (await conn.execute(FIND, keys)).fetchone()
         if side:
             await conn.execute(SET_SIDE, (side, channel_id))
-    else:
-        channel_id, name = await (await conn.execute(ADD, keys)).fetchone()
     for grp in groups:
         await conn.execute(ADD_GROUP, (channel_id, grp))
-    return channel_id, name, not found
+    return channel_id, name, added is not None

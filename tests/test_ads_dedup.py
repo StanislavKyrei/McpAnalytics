@@ -183,3 +183,8 @@ async def test_reprint_threshold_from_state(db):
     await upsert_posts(db, a, [post(1, NEWS)])
     await upsert_posts(db, b, [post(1, NEWS, T0 + timedelta(days=8))])
     assert await dup_of(db, b, 1) == await pid(db, a, 1)
+    # dup_similarity 1.0: only an identical normalized text is a reprint.
+    c = await channel(db, "chan_c", 1003)
+    await set_state(db, "dup_similarity", 1.0)
+    await upsert_posts(db, c, [post(1, REPRINT, T0 + timedelta(hours=1)), post(2, NEWS + " ⚡️")])
+    assert (await dup_of(db, c, 1), await dup_of(db, c, 2)) == (None, await pid(db, a, 1))

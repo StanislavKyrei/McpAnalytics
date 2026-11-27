@@ -77,8 +77,8 @@ Telegram ──► collector (Telethon) ──► postgres 18 ◄── mcp (MCP
 ### Новый канал
 
 1. MCP пишет строку со статусом `new` и делает `NOTIFY channel_changed`; коллектор просыпается не дожидаясь 20 минут.
-2. Определяет канал по @username или инвайту (поиск по имени — не больше `state.resolve_per_pass` = 5 за проход, остальные ждут), сохраняет `tg_id` и `access_hash` — дальше обращается по ним, без повторного поиска по имени (он строго лимитирован). Канал с известным `tg_id` сначала проверяется по нему, даже если сохранён инвайт: аккаунт в канале — вступление и инвайт не нужны (истёкший инвайт не мешает); не в канале или канал закрыт — путь инвайта, если он есть, иначе вступление по `tg_id`, иначе ошибка «канал закрыт для аккаунта».
-3. Если аккаунт уже состоит в канале (а после старой системы так с большинством), вступление пропускается. Иначе вступает с лимитами: не больше `state.join_per_pass` = 1 за проход и `state.join_per_day` = 15 за скользящие сутки.
+2. Определяет канал по @username или инвайту (поиск по имени — не больше `state.resolve_per_pass` = 5 за проход, остальные ждут), сохраняет `tg_id` и `access_hash` — дальше обращается по ним, без повторного поиска по имени (он строго лимитирован). Канал с известным `tg_id` сначала проверяется по нему, даже если сохранён инвайт: аккаунт в канале — вступление и инвайт не нужны (истёкший инвайт не мешает); не в канале — путь инвайта, если он есть, иначе вступление по `tg_id`. Канал по `tg_id` не найден (закрыт или устарел `access_hash` — он свой у каждого аккаунта) — порядок тот же, что у нового канала: @username (в пределах `resolve_per_pass`, новый `access_hash` сохраняется), иначе инвайт, иначе ошибка «канал закрыт для аккаунта».
+3. Если аккаунт уже состоит в канале (а после старой системы так с большинством), вступление пропускается. Иначе вступает с лимитами: не больше `state.join_per_pass` = 1 за проход и `state.join_per_day` = 15 за скользящие сутки. Канал с одобрением заявок: заявка подаётся один раз, канал остаётся `joining` с ошибкой «заявка подана, ждём одобрения» (временный сбой сети её не снимает); одобрение проверяется `CheckChatInvite` не чаще раза в `state.recheck_hours` (время проверки — `channels.last_polled_at`).
 4. Грузит историю за `channels.history_days`, иначе `state.history_days` = 30, от новых к старым, пачками по 100. Если посты канала уже собирались (возврат после `resume` или после выхода из канала), — только посты новее `last_collected_id` в пределах той же глубины.
 5. Новому каналу (постов ещё не было) ставит для всех читателей `read_until_id` = последний id: история считается прочитанной и не заваливает ближайший обзор. У вернувшегося канала отметки «прочитано» не меняются: пропущенные посты остаются непрочитанными.
 6. Статус `active`.
@@ -87,11 +87,11 @@ Telegram ──► collector (Telethon) ──► postgres 18 ◄── mcp (MCP
 
 Раз в `state.poll_minutes` = 20 и по сигналу `NOTIFY`:
 
-1. Если `now < flood_until` — пропуск прохода. Иначе проба авторизации: `GetUsersRequest` о самом аккаунте (чтение). Любая ошибка, кроме долгого FloodWait, — проход провален: шаги 2–4 и пинг не выполняются, в `state.last_pass` пишется `fatal` (п. 5); долгий FloodWait — как в любом запросе (ниже).
+1. Если `now < flood_until` — пропуск прохода. Иначе клиент Telethon, если он отключён (первый проход или Telethon исчерпал свои переподключения после обрыва сети), подключается (`connect()`), затем проба авторизации: `GetUsersRequest` о самом аккаунте (чтение). Любая ошибка подключения или пробы, кроме долгого FloodWait, — проход провален: шаги 2–4 и пинг не выполняются, в `state.last_pass` пишется `fatal` (п. 5); долгий FloodWait — как в любом запросе (ниже).
 2. Каналы `archived`, где аккаунт ещё состоит, → `LeaveChannelRequest` по одному; затем каналы `new` и `joining` по id → шаги выше (с учётом лимитов).
 3. Каналы `active` → сообщения с id > `last_collected_id`, от старых к новым, upsert по (`channel_id`, `msg_id`), затем сдвиг `last_collected_id`. После сбоя проход продолжается с того же места.
 4. Раз в `state.recheck_hours` = 6: сначала проверка каналов `active` и `paused` пачками по 100 (username — прежний уходит в `old_usernames`, название, членство; аккаунт не в канале → `active` возвращается в `joining`, `paused` остаётся; канал закрыт → `error` «канал закрыт для аккаунта»), затем перепроверка постов каналов, оставшихся `active`, за 3 дня по id пачками по 100: новый текст → перезапись и `edited_at`; нет поста → `deleted_at` (текст остаётся); обновление `views` и `forwards`.
-5. Итог в `state.last_pass`: время, число новых постов, ошибки по каналам; у проваленного прохода — ещё `fatal` = имя класса ошибки пробы (новых постов 0, ошибок нет). Пинг на `HEALTHCHECK_URL`, если задан и проход не провален.
+5. Итог в `state.last_pass`: время, число новых постов, ошибки по каналам; у проваленного прохода — ещё `fatal` = имя класса ошибки подключения или пробы (новых постов 0, ошибок нет) и `net: true`, если это сетевая ошибка (`OSError`, `TimeoutError`, в т.ч. `ConnectionError`): Telegram недоступен, сессия цела. Пинг на `HEALTHCHECK_URL`, если задан и проход не провален.
 
 Между стартами любых двух запросов — не меньше 1 с. Клиент Telethon с `flood_sleep_threshold=0`: FloodWait до 30 с пережидается (+5 с, не больше 2 повторов), длиннее — по области запроса: на вступлениях, инвайтах, выходах и `ResolveUsername` — `join_flood_until` (эти запросы ждут, канал остаётся в очереди без ошибки, опрос идёт), на остальных — `flood_until` и остановка прохода. Все числа — в `state`.
 
@@ -104,7 +104,7 @@ Telegram ──► collector (Telethon) ──► postgres 18 ◄── mcp (MCP
 
 ### Записи в Telegram
 
-Ровно четыре: `JoinChannelRequest`, `CheckChatInviteRequest`, `ImportChatInviteRequest`, `LeaveChannelRequest`. Ошибки подписки сводятся к фиксированным текстам: «инвайт истёк или неверен», «заявка подана, ждём одобрения», «слишком много каналов», «канал закрыт для аккаунта», «прочее». Хэш инвайта не попадает ни в логи, ни в тексты ошибок.
+Ровно четыре: `JoinChannelRequest`, `CheckChatInviteRequest`, `ImportChatInviteRequest`, `LeaveChannelRequest`. Ошибки подписки сводятся к фиксированным текстам: «инвайт истёк или неверен», «заявка подана, ждём одобрения», «слишком много каналов», «канал закрыт для аккаунта», «дубль канала #<id>» (канал уже есть в базе строкой `<id>`), «прочее». Хэш инвайта не попадает ни в логи, ни в тексты ошибок.
 
 ## База данных
 
@@ -133,6 +133,8 @@ CREATE UNIQUE INDEX channels_username_uq ON channels (lower(username)) WHERE use
 -- миграция 004_subscription.sql: подписка и глубина истории канала
 ALTER TABLE channels ADD COLUMN member boolean NOT NULL DEFAULT false;   -- аккаунт состоит в канале; сбор только у участников
 ALTER TABLE channels ADD COLUMN history_days int CHECK (history_days BETWEEN 1 AND 365);  -- NULL = state.history_days
+-- миграция 005_review_fixes.sql: один канал на инвайт
+CREATE UNIQUE INDEX channels_invite_uq ON channels (invite) WHERE invite IS NOT NULL;
 
 CREATE TABLE channel_groups (
   channel_id bigint NOT NULL REFERENCES channels,
@@ -149,6 +151,8 @@ CREATE TABLE read_state (
   updated_at    timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (reader_id, channel_id)
 );
+-- миграция 005: триггер read_state_forward_trg (BEFORE UPDATE) держит
+-- read_until_id = GREATEST(OLD, NEW): отметка «прочитано» не уменьшается ни одним писателем
 
 CREATE TABLE posts (
   id               bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -177,12 +181,19 @@ CREATE INDEX posts_trgm_idx     ON posts USING gin (text gin_trgm_ops);
 CREATE INDEX posts_ch_date_idx  ON posts (channel_id, date);
 CREATE INDEX posts_grouped_idx  ON posts (channel_id, grouped_id) WHERE grouped_id IS NOT NULL;
 CREATE INDEX posts_fwd_idx      ON posts (fwd_from_chat_id, fwd_from_msg_id) WHERE fwd_from_chat_id IS NOT NULL;
+-- миграция 005: ключ для ссылок памяти, пост не дубль сам себя, индекс дублей,
+-- norm = текст без ссылок, хэштегов и эмодзи (то же выражение, что dedup._norm) + триграммы
+ALTER TABLE posts ADD CONSTRAINT posts_channel_post_uq UNIQUE (channel_id, id);
+ALTER TABLE posts ADD CONSTRAINT posts_dup_of_check CHECK (dup_of <> id);
+CREATE INDEX posts_dup_idx ON posts (dup_of) WHERE dup_of IS NOT NULL;
+ALTER TABLE posts ADD COLUMN norm text GENERATED ALWAYS AS (<выражение dedup._norm>) STORED;
+CREATE INDEX posts_norm_trgm_idx ON posts USING gin (norm gin_trgm_ops);
 
 -- Память ------------------------------------------------------------
 CREATE TABLE cards (
   channel_id bigint REFERENCES channels,          -- NULL = _global
-  text       text NOT NULL CHECK (length(text) <= 3500),
-  head       text NOT NULL CHECK (length(head) <= 800),
+  text       text NOT NULL,                       -- длина ≤ state.card_max (CHECK снят миграцией 005)
+  head       text NOT NULL,                       -- длина ≤ state.head_max (CHECK снят миграцией 005)
   version    int  NOT NULL DEFAULT 1,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
@@ -218,6 +229,11 @@ CREATE TABLE dossier (
   CHECK (kind <> 'note' OR channel_id IS NULL)     -- note = ваши слова, только в _global
 );
 CREATE INDEX dossier_topic_idx ON dossier (COALESCE(channel_id, 0), topic_id, date);
+-- миграция 005: пост записи канала — пост этого канала (у _global channel_id NULL — проверки нет);
+-- заметка с тем же текстом в теме хранится один раз
+ALTER TABLE dossier ADD CONSTRAINT dossier_post_channel_fk
+  FOREIGN KEY (channel_id, post_id) REFERENCES posts (channel_id, id);
+CREATE UNIQUE INDEX dossier_note_uq ON dossier (topic_id, text) WHERE kind = 'note';
 
 CREATE TABLE forecasts (
   id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -233,6 +249,10 @@ CREATE TABLE forecasts (
   closed_at          timestamptz
 );
 CREATE INDEX forecasts_open_idx ON forecasts (deadline) WHERE status = 'open';
+-- миграция 005: пост прогноза — пост его канала; открытый прогноз без closed_at, закрытый — с ним
+ALTER TABLE forecasts ADD CONSTRAINT forecasts_post_channel_fk
+  FOREIGN KEY (channel_id, post_id) REFERENCES posts (channel_id, id);
+ALTER TABLE forecasts ADD CONSTRAINT forecasts_closed_check CHECK ((status = 'open') = (closed_at IS NULL));
 
 -- Служебное --------------------------------------------------------
 CREATE TABLE digests (
@@ -322,7 +342,7 @@ forecasts overdue 2: econ_x#14 (12-20) · macro_z#3 (11-30)
 memory: 3 topics need compaction · econ_x dossier 36 800/40 000
 ```
 
-Первая строка: проваленный проход (`fatal` в `state.last_pass`, «Цикл опроса» п. 5) показан вместо `(ok, 41 new)` как `last pass 09:00 (FAILED: AuthKeyUnregisteredError; check the session: ops/login.sh)`.
+Первая строка: проваленный проход (`fatal` в `state.last_pass`, «Цикл опроса» п. 5) показан вместо `(ok, 41 new)` как `last pass 09:00 (FAILED: AuthKeyUnregisteredError; check the session: ops/login.sh)`; сетевой сбой (`net: true` в `last_pass`: Telegram недоступен на подключении или пробе) — как `last pass 09:00 (FAILED: Telegram unreachable: ConnectionError)`, без `ops/login.sh`: сессия цела, следующий проход переподключается.
 
 Строка `unread`: непрочитанные посты (альбом — один) и каналы, скрытая реклама, оценка объёма страниц `fetch_new` по режимам в тысячах знаков с округлением вверх (`k` = `ceil(chars/1000)`). Оценка на канал с непрочитанным: Σ по постам `min(длина текста, mode_chars[режим])` + строка поста + строка канала + шапка карточки; отбор как в `fetch_new`, точность около 10 %.
 

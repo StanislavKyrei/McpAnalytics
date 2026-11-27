@@ -61,9 +61,10 @@ async def row(db, ch, t, kind, day, text, post_id=None, covers=None, revoked=Fal
 
 async def forecast(db, ch, p, statement="x", status="open") -> None:
     await db.execute(
-        "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status)"
-        " VALUES (%s, %s, current_date, current_date + 30, %s, %s)",
-        (ch, p, statement, status),
+        "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status,"
+        " closed_at) VALUES (%s, %s, current_date, current_date + 30, %s, %s,"
+        " CASE WHEN %s = 'open' THEN NULL ELSE now() END)",
+        (ch, p, statement, status, status),
     )
 
 
@@ -83,11 +84,13 @@ async def test_dossier_unique_ref(db):
     # Another kind or topic with the same ref is a different row.
     await row(db, ch, t, "shift", "2026-11-01", "a", p)
     await row(db, ch, t2, "entry", "2026-11-01", "a", p)
-    # `_global` (NULL channel) is unique too; rows without a post are not limited.
+    # `_global` (NULL channel) is unique too; a note by topic and text (005 `dossier_note_uq`);
+    # summaries are not limited.
     await row(db, None, t, "entry", "2026-11-01", "a", p)
     await fails(db, psycopg.errors.UniqueViolation, row(db, None, t, "entry", "2026-11-01", "b", p))
     await row(db, None, t, "note", "2026-11-01", "n")
-    await row(db, None, t, "note", "2026-11-01", "n")
+    await fails(db, psycopg.errors.UniqueViolation, row(db, None, t, "note", "2026-11-02", "n"))
+    await row(db, None, t, "note", "2026-11-01", "n2")
     await row(db, ch, t, "summary", "2026-11-01", "s", covers="2026-10-01")
     await row(db, ch, t, "summary", "2026-11-01", "s", covers="2026-10-01")
     assert await one(db, "SELECT count(*) FROM dossier") == 8
@@ -186,9 +189,10 @@ async def test_forecast_heads(db):
         ("a4", "2026-11-02", "miss"),
     ]:
         await db.execute(
-            "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status)"
-            " VALUES (%s, %s, '2026-10-01', %s, %s, %s)",
-            (a, pa, deadline, statement, status),
+            "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status,"
+            " closed_at) VALUES (%s, %s, '2026-10-01', %s, %s, %s,"
+            " CASE WHEN %s = 'open' THEN NULL ELSE %s::timestamptz END)",
+            (a, pa, deadline, statement, status, status, deadline),
         )
     await forecast(db, b, pb, "b1", "unclear")
     # c has no forecasts: no line.

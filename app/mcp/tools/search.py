@@ -39,12 +39,14 @@ HEADLINE = (
 
 # All hits (exact, then fuzzy if too few) in rank order; one row with NULLs past the end, so
 # `total` is always there. An album is one hit (its best part), shown by its first msg_id.
+# `base` is NOT MATERIALIZED (A4): used twice it would be computed in full, so `tsv @@` and
+# `<%` would run past `posts_tsv_idx` and `posts_trgm_idx`; inlined, each branch reads its index.
 SEARCH = f"""
 WITH s AS (
   SELECT websearch_to_tsquery('russian', %(query)s) AS q,
          websearch_to_tsquery('russian', NULLIF(%(neg)s, '')) AS neg
 ),
-base AS (
+base AS NOT MATERIALIZED (
   SELECT p.id, p.channel_id, p.msg_id, p.grouped_id, p.date, p.text, p.tsv,
          p.deleted_at IS NOT NULL AS deleted, {POST_KEY} AS key,
          1 + GREATEST(EXTRACT(epoch FROM %(now)s - p.date), 0)::float8 / 86400 / %(fresh)s

@@ -31,7 +31,7 @@ Commands the author runs over SSH: an `ops/*.sh` script calls `docker compose ex
 ## Traps
 - Private imports from `app/mcp`: `memory.py` uses `memory_read` `CARDS`, `NAMES`, `_card`, `_index`, `_topic`, `_forecasts` and `memory_common`; `guide.py` uses `HEADING`, `SECTIONS`, `source`, `split`; both use `formatters` `SEP`, `spaced`. Renaming there breaks only the CLI tests.
 - Card key 0 = `_global` (`COALESCE(channel_id, 0)` as in `cards_channel_uq`); a channel argument goes through `resolve_channel`, whose `ToolError` line `run` prints as is.
-- `card-restore` checks neither `card_max`/`head_max` nor refs: the old text goes back as stored (DB `CHECK` still applies).
+- `card-restore` checks neither `card_max`/`head_max` nor refs: the old text goes back as stored (no DB length limit since `005`).
 - A deploy keeps `state.guide`: an edited `app/mcp/guide.md` is served only after `ops/guide.sh clear`.
 - `run` takes `url` and `out` (guide also `stdin`, `err`) for tests; `main` reads `DATABASE_URL`. Tests use `db` for command functions, `db_commit` for `run`.
 

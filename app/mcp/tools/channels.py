@@ -49,13 +49,15 @@ ACTIONS = ("list", "add", *MOVES, "set_groups", "set_side")
 TARGETS_MAX = 30  # concept «Инструменты»: `targets` (1–30)
 HISTORY_DAYS_MAX = 365  # = `channels.history_days` CHECK (migration 004)
 
-# Never selects `invite`: it is a secret. `unread` = the `status` count, 0 unless `READABLE`.
+# Never selects `invite`: it is a secret. `unread` = the `status` count, 0 unless `READABLE`; the
+# mark is looked up first, so `UNIQUE (channel_id, msg_id)` bounds the scan to the unread range.
 LIST = f"""
 SELECT c.id, c.username, c.title, c.status, c.side, c.error, c.member, {QUEUED},
        ARRAY(SELECT grp FROM channel_groups g WHERE g.channel_id = c.id),
        (SELECT count(DISTINCT {POST_KEY}) FROM posts p
-        LEFT JOIN read_state r ON r.channel_id = p.channel_id AND r.reader_id = {READER}
-        WHERE {READABLE} AND p.channel_id = c.id AND p.msg_id > COALESCE(r.read_until_id, 0)
+        WHERE {READABLE} AND p.channel_id = c.id
+          AND p.msg_id > COALESCE((SELECT r.read_until_id FROM read_state r
+                                   WHERE r.channel_id = c.id AND r.reader_id = {READER}), 0)
           AND p.deleted_at IS NULL AND NOT p.is_ad AND NOT {DUP_HIDDEN}),
        (SELECT max(p.date) FROM posts p WHERE p.channel_id = c.id AND p.deleted_at IS NULL)
 FROM channels c ORDER BY c.id

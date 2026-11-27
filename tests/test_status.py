@@ -65,9 +65,10 @@ async def entry(conn, cid, tid, kind, day, chars, post_id=None, covers=None, rev
 
 async def forecast(conn, cid, post_id, deadline, status="open") -> None:
     await conn.execute(
-        "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status)"
-        " VALUES (%s, %s, '2026-10-01', %s, %s, %s)",
-        (cid, post_id, deadline, f"ставку не снизят до {deadline}", status),
+        "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status,"
+        " closed_at) VALUES (%s, %s, '2026-10-01', %s, %s, %s,"
+        " CASE WHEN %s = 'open' THEN NULL ELSE %s::timestamptz END)",
+        (cid, post_id, deadline, f"ставку не снизят до {deadline}", status, status, deadline),
     )
 
 
@@ -96,16 +97,16 @@ async def fill(conn) -> None:
     for msg_id in (105, 106, 107):
         await post(conn, econ, msg_id, grouped_id=555)
     # rates_y: a duplicate of econ_x/101 is hidden -> 2 unread.
-    await post(conn, rates, 1)
+    rates_1 = await post(conn, rates, 1)
     await post(conn, rates, 2, dup_of=econ_101)
     await post(conn, rates, 3)
-    await post(conn, china, 10)
+    china_10 = await post(conn, china, 10)
     await post(conn, china, 11)
     await post(conn, noname, 1)  # no read_state row: everything is unread
 
     await forecast(conn, econ, econ_101, "2026-11-20")
-    await forecast(conn, china, econ_101, "2026-10-30")
-    await forecast(conn, rates, econ_101, "2026-11-25")  # due today: not overdue yet
+    await forecast(conn, china, china_10, "2026-10-30")
+    await forecast(conn, rates, rates_1, "2026-11-25")  # due today: not overdue yet
     await forecast(conn, econ, econ_101, "2026-11-01", status="hit")
 
     rate, budget = await topic(conn, "Ставка ЦБ"), await topic(conn, "Бюджет")
@@ -188,6 +189,18 @@ async def test_failed_pass(db):
         " · last pass 09:00 (FAILED: AuthKeyUnregisteredError; check the session: ops/login.sh)"
         " · flood: none" in head
     )
+
+
+async def test_unreachable_pass(db):
+    """A pass failed on the network (`net`) says Telegram is unreachable, no login advice (N20)."""
+    at = NOW - timedelta(minutes=12)  # 09:00 in Tbilisi
+    last = {"at": at.isoformat(), "new_posts": 0, "errors": {}, "fatal": "ConnectionError"}
+    await set_state(db, "last_pass", last | {"net": True})
+    head = (await render(db, NOW)).splitlines()[0]
+    assert (
+        " · last pass 09:00 (FAILED: Telegram unreachable: ConnectionError) · flood: none" in head
+    )
+    assert "login" not in head
 
 
 async def test_joins_line(db):

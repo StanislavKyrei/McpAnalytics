@@ -51,7 +51,11 @@ class FakeClient:
     - `floods_by`: request class name -> FloodWait seconds raised by its next calls, in order.
     - `GetUsersRequest` (the session probe of a pass) answers one stub `User` (the account).
     - `handlers`: request class name -> function(request) -> response, for other requests.
-    - `calls`: every request received, in order (also the flooded ones).
+    - `calls`: every request received, in order (also the flooded and the disconnected ones).
+    - Link: `is_connected()` = `connected`; `disconnect_after` = N -> N more calls are answered,
+      then the link drops (as after Telethon spent its retries): every call raises
+      `ConnectionError`. `connect()` raises the next of `connect_fails`, else restores the link
+      (`disconnect_after` cleared); `connects` counts its calls.
     """
 
     def __init__(self, messages: dict[int, list[Message]] | None = None) -> None:
@@ -62,13 +66,34 @@ class FakeClient:
         self.handlers: dict[str, Callable[[Any], Any]] = {}
         self.calls: list[Any] = []
         self.flood_sleep_threshold = 60
+        self.connected = True
+        self.disconnect_after: int | None = None
+        self.connect_fails: list[Exception] = []
+        self.connects = 0
 
     @property
     def names(self) -> list[str]:
         return [type(r).__name__ for r in self.calls]
 
+    def is_connected(self) -> bool:
+        return self.connected
+
+    async def connect(self) -> None:
+        self.connects += 1
+        if self.connect_fails:
+            raise self.connect_fails.pop(0)
+        self.connected = True
+        self.disconnect_after = None
+
     async def __call__(self, request: Any) -> Any:
         self.calls.append(request)
+        if self.disconnect_after is not None:
+            if self.disconnect_after == 0:
+                self.connected = False
+            else:
+                self.disconnect_after -= 1
+        if not self.connected:
+            raise ConnectionError("Cannot send requests while disconnected")
         if self.floods:
             raise FloodWaitError(request, capture=self.floods.pop(0))
         name = type(request).__name__

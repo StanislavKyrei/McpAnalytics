@@ -43,6 +43,9 @@ HEAD_INDENT = "   "
 # collector adds meanwhile is either shown and counted or left above the cursor.
 # A row per shown post of the first `quota` units of each channel, plus each channel's
 # newest post (any kind) carrying `top`; `n` = unit number in the channel, `total` = units.
+# `fresh` reads each channel's posts above its mark through `UNIQUE (channel_id, msg_id)`:
+# `OFFSET 0` keeps the `LATERAL` from being flattened into a join, for which the planner, not
+# knowing the marks, guesses a third of the archive unread and reads all of `posts`.
 FRESH = f"""
 WITH marks AS (
   SELECT c.id AS channel_id, GREATEST(COALESCE(r.read_until_id, 0), COALESCE(k.mark, 0)) AS mark
@@ -54,9 +57,12 @@ WITH marks AS (
     AND (%(only)s::bigint[] IS NULL OR c.id = ANY(%(only)s::bigint[]))
 ),
 fresh AS (
-  SELECT p.id, p.dup_of, p.channel_id, p.msg_id, p.date, p.text, p.media_kind, p.views,
-         {POST_KEY} AS key, p.deleted_at IS NULL AND NOT p.is_ad AND NOT {DUP_HIDDEN} AS shown
-  FROM posts p JOIN marks m ON m.channel_id = p.channel_id AND p.msg_id > m.mark
+  SELECT p.* FROM marks m CROSS JOIN LATERAL (
+    SELECT p.id, p.dup_of, p.channel_id, p.msg_id, p.date, p.text, p.media_kind, p.views,
+           {POST_KEY} AS key, p.deleted_at IS NULL AND NOT p.is_ad AND NOT {DUP_HIDDEN} AS shown
+    FROM posts p WHERE p.channel_id = m.channel_id AND p.msg_id > m.mark
+    OFFSET 0
+  ) p
 ),
 units AS (
   SELECT channel_id, key,

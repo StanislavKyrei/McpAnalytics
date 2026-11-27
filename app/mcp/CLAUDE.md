@@ -40,20 +40,29 @@
 - Order is `logged(name)(tool_errors(fn))`: a `ToolError` is an answer, so the call commits (writes before the raise stay) with `ok=false`; another exception rolls back and logs `ok=false`. Validate before writing.
 - `logged` imports `server.pool` late (circular) and drops `conn` from the schema via `__signature__`; calls the SDK rejects are not logged. Without `structured_output=False` every answer goes out twice.
 - Private helpers cross modules: `fetch_new._selected` (`mark_read`, `search`), `_Channel`, `_Post`, `_info`, `_links`, `_block` (`posts`); `posts.MIN_BLOCK` (`search`); `memory_read.TOPIC_ROWS` (`memory_rewrite`); `status._at`, `_clock`, `JOINED_24H` (`channels`); `app/cli/memory.py` uses `memory_read` `CARDS`, `NAMES`, `_card`, `_index`, `_topic`, `_forecasts`; `app/cli/guide.py` uses `split`, `source`.
-- `NAME`, `READABLE`, `POST_KEY`, `DUP_HIDDEN`, `QUEUED` are pasted by f-string and need aliases `c`, `p`. `DUP_HIDDEN` joins its own `channels c` (the original's, `READABLE`) inside `EXISTS`, shadowing the outer `c` on purpose: it may refer only to `p`. Topic live size exists twice: `status.TOPIC_SIZES` and `memory_common._SIZES` — change both.
+- `NAME`, `READABLE`, `POST_KEY`, `DUP_HIDDEN`, `QUEUED` are pasted by f-string and need aliases `c`, `p`. `DUP_HIDDEN` joins its own `channels c` (the original's, `READABLE`) inside its subquery, shadowing the outer `c` on purpose: it may refer only to `p`. It stays a scalar subquery (not `EXISTS`, which the planner may hash over all of `posts`); `FRESH` `fresh` keeps `OFFSET 0` in its `LATERAL` (flattened, the planner reads all of `posts`): `tests/test_query_plans.py`. Topic live size exists twice: `status.TOPIC_SIZES` and `memory_common._SIZES` — change both.
 - Tools pass the current UTC time to `render` / `save`; tests call those with a fixed `now`. A deploy keeps `state.guide`: an edited `guide.md` is served after `ops/guide.sh clear`.
 
 ## Known issues
 - A1 `page_chars` and claude.ai transport never checked live
 - A3 ~600 posts a day give ~9 `full` pages
-- A4 `SEARCH` CTE `base` is materialized: indexes unused
-- A6 `LINKS`, `ALSO` scan `posts`: no index on `dup_of`
 - A12 group reading hides duplicates of other groups' originals
 - A13 `remember` schema shows items without fields
 - A14 `tool_calls.ok` true when `remember` rejects items
-- A15 `card_max`/`head_max` above DB `CHECK` break writes
-- A17 refs inside cards and summaries are not checked
 - A19 post text can drive `channels` writes without confirmation
 - A27 `echo` still registered, ignores `page_chars`
 - N3 parallel identical notes or summaries are both written
 - N19 tool exception traceback with DB data in the `mcp` log
+- N28 `fetch_new` takes only `page_per_channel` per channel
+- N29 cursor keeps no kind or filter: parts mix
+- N30 post text can fake post or channel lines
+- N31 `xN.N` from views measured on a young post
+- N32 album tail after the mark loses caption, first ref
+- N33 `status` idle before 1st pass; unidentified queued
+- N34 small `page_chars` makes `room` negative
+- N35 `status`/`channels`/`remember` cut, not paged
+- N36 `memory_read` repeats the same first blocks
+- N37 unknown topic shown empty, no similar names
+- N38 repeated card write gets `version_conflict`
+- N39 DB error in `remember` rolls back the whole batch
+- N40 `+HASH`, `tg://join` hashes reach `tool_calls`

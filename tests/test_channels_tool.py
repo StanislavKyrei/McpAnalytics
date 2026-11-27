@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.collector import joins, poll
+from app.common import targets
 from app.common.db import connect, make_pool
 from app.common.state import set_state
 from app.common.targets import NOTIFY
@@ -161,6 +162,42 @@ async def test_add_history_days_only_new(db):
     cur = await db.execute("SELECT username, history_days FROM channels ORDER BY id")
     assert await cur.fetchall() == [("econ_x", 7), ("rates_y", None)]
     assert await channels(db, "add", "@rates_y") == "OK: rates_y already known, status active"
+
+
+class Racing:
+    """The connection of `add_target`; right after its first `FIND` a second connection
+    inserts and commits the same channel (the race of two adds, N23)."""
+
+    def __init__(self, conn, other, cols: dict) -> None:
+        self._conn, self._other, self._cols, self._raced = conn, other, cols, False
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    async def execute(self, query, params=None):
+        cur = await self._conn.execute(query, params)
+        if query == targets.FIND and not self._raced:
+            self._raced = True
+            await channel(self._other, status="new", **self._cols)
+        return cur
+
+
+@pytest.mark.parametrize(
+    ("target", "cols"),
+    [("@econ_x", {"username": "econ_x"}), (f"https://t.me/+{SECRET}", {"invite": SECRET})],
+)
+async def test_add_race_finds_inserted(db_commit, target, cols):
+    async with (
+        await connect(db_commit) as conn,
+        await connect(db_commit, autocommit=True) as other,
+    ):
+        out = await channels(Racing(conn, other, cols), "add", target, groups=["Китай"])
+        await conn.commit()
+        cid = await one(conn, "SELECT id FROM channels")
+        name = cols.get("username", f"#{cid}")
+        assert out == f"OK: {name} already known, status new"
+        assert await one(conn, "SELECT count(*) FROM channels") == 1
+        assert await groups(conn, cid) == ["Китай"]
 
 
 async def test_add_targets_hides_invites(db_commit, monkeypatch):

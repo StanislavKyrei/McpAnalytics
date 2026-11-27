@@ -110,9 +110,10 @@ async def fill(db) -> tuple[int, int]:
         ("инфляция 8%", "2026-11-01", "hit"),
     ):
         await db.execute(
-            "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status)"
-            " VALUES (%s, %s, '2026-10-01', %s, %s, %s)",
-            (rates, r, deadline, statement, status),
+            "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status,"
+            " closed_at) VALUES (%s, %s, '2026-10-01', %s, %s, %s,"
+            " CASE WHEN %s = 'open' THEN NULL ELSE %s::timestamptz END)",
+            (rates, r, deadline, statement, status, status, deadline),
         )
     await digest(db, 39, "Обзор первый.", "2026-11-22 17:00+00")
     await digest(db, 40, "Обзор второй.", "2026-11-23 17:00+00", scope=None, posts=None)

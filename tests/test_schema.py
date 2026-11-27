@@ -119,17 +119,11 @@ async def test_cards_checks_unique_and_history(db):
         "INSERT INTO cards (channel_id, text, head) VALUES (%s, 'c', 'h')",
         (ch,),
     )
-    await fails(
-        db,
-        psycopg.errors.CheckViolation,
-        "UPDATE cards SET text = repeat('a', 3501) WHERE channel_id = %s",
-        (ch,),
-    )
-    await fails(
-        db,
-        psycopg.errors.CheckViolation,
-        "UPDATE cards SET head = repeat('a', 801) WHERE channel_id = %s",
-        (ch,),
+    # Card length is limited only by state.card_max / head_max (005, A15): the DB takes more.
+    await db.execute(
+        "INSERT INTO cards (channel_id, text, head)"
+        " VALUES (%s, repeat('a', 9000), repeat('h', 2000))",
+        (await channel(db, "long"),),
     )
     assert await one(db, "SELECT count(*) FROM card_history") == (0,)
 
@@ -188,6 +182,102 @@ async def test_topics_and_forecasts_checks(db):
     await fails(db, psycopg.errors.CheckViolation, forecast, (ch, p, "x" * 401, "open"))
     await fails(db, psycopg.errors.CheckViolation, forecast, (ch, p, "x", "maybe"))
     await fails(db, psycopg.errors.NotNullViolation, forecast, (ch, None, "x", "open"))
+
+
+async def test_memory_ref_must_be_a_post_of_its_channel(db):
+    """005 (N26, A17): `(channel_id, post_id)` of `dossier`, `forecasts` = a post of the channel."""
+    ch, other = await channel(db, "a"), await channel(db, "b")
+    p, foreign = await post(db, ch), await post(db, other)
+    t = await topic(db)
+    await fails(db, psycopg.errors.ForeignKeyViolation, DOSSIER, (ch, t, "entry", foreign, None))
+    await db.execute(DOSSIER, (ch, t, "entry", p, None))
+    await db.execute(DOSSIER, (None, t, "entry", foreign, None))  # _global: any channel's post
+    forecast = (
+        "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement)"
+        " VALUES (%s, %s, current_date, current_date + 30, 'x')"
+    )
+    await fails(db, psycopg.errors.ForeignKeyViolation, forecast, (ch, foreign))
+    await db.execute(forecast, (ch, p))
+
+
+async def test_forecast_closed_at_matches_status(db):
+    ch = await channel(db)
+    p = await post(db, ch)
+    forecast = (
+        "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status,"
+        " closed_at) VALUES (%s, %s, current_date, current_date + 30, %s, %s, %s)"
+    )
+    await fails(db, psycopg.errors.CheckViolation, forecast, (ch, p, "a", "open", "2026-11-01"))
+    await fails(db, psycopg.errors.CheckViolation, forecast, (ch, p, "b", "hit", None))
+    await db.execute(forecast, (ch, p, "c", "open", None))
+    await db.execute(forecast, (ch, p, "d", "miss", "2026-11-01"))
+
+
+async def test_note_unique_per_topic(db):
+    t, t2 = await topic(db, "rate"), await topic(db, "oil")
+    await db.execute(DOSSIER, (None, t, "note", None, None))
+    await fails(db, psycopg.errors.UniqueViolation, DOSSIER, (None, t, "note", None, None))
+    await db.execute(DOSSIER, (None, t2, "note", None, None))
+    await db.execute(DOSSIER, (None, t, "entry", None, None))
+    await db.execute(DOSSIER, (None, t, "entry", None, None))  # only notes are unique
+
+
+async def test_read_state_never_moves_back(db):
+    ch = await channel(db)
+    mark = "INSERT INTO read_state (reader_id, channel_id, read_until_id) VALUES (1, %s, %s)"
+    await db.execute(mark, (ch, 50))
+    await db.execute("UPDATE read_state SET read_until_id = 10 WHERE channel_id = %s", (ch,))
+    upsert = mark + (
+        " ON CONFLICT (reader_id, channel_id) DO UPDATE SET read_until_id = EXCLUDED.read_until_id"
+    )
+    await db.execute(upsert, (ch, 20))
+    assert await one(db, "SELECT read_until_id FROM read_state") == (50,)
+    await db.execute(upsert, (ch, 70))
+    assert await one(db, "SELECT read_until_id FROM read_state") == (70,)
+
+
+async def test_post_is_not_its_own_dup_and_invite_unique(db):
+    ch = await channel(db)
+    p, q = await post(db, ch, 1), await post(db, ch, 2)
+    await fails(
+        db, psycopg.errors.CheckViolation, "UPDATE posts SET dup_of = id WHERE id = %s", (p,)
+    )
+    await db.execute("UPDATE posts SET dup_of = %s WHERE id = %s", (p, q))
+    invite = "INSERT INTO channels (invite) VALUES (%s)"
+    await db.execute(invite, ("+HASH",))
+    await fails(db, psycopg.errors.UniqueViolation, invite, ("+HASH",))
+    await db.execute("INSERT INTO channels (invite) VALUES (NULL), (NULL)")
+
+
+# (text, posts.norm): the only definition of the normalization is the column (005).
+NORM_SAMPLES = [
+    (
+        "Ставка 16% https://t.me/econ/1 и www.cbr.ru/press #ЦБ #rates_2026 конец",
+        "Ставка 16% и конец",
+    ),
+    ("HTTP://Example.COM/a?b=c   текст\n\n\tпосле  пробелов ", "текст после пробелов"),
+    (
+        "Флаг 🇷🇺 огонь 🔥 семья 👨‍👩‍👧 сердце ❤️ стрелка ← → ⬆ звезда ⭐ клавиша 1️⃣ ⯿ 🀀 🫿",
+        "Флаг огонь семья сердце стрелка звезда клавиша 1",
+    ),
+    (
+        "Край: ↏ и 🬀 остаются; t.me/+HASH и #tag в начале",
+        "Край: ↏ и 🬀 остаются; и в начале",
+    ),
+    ("", ""),
+    ("   ", ""),
+]
+
+
+async def test_posts_norm(db):
+    """`posts.norm` (005): text without links, hashtags and emoji, whitespace collapsed."""
+    ch = await channel(db)
+    for i, (text, _) in enumerate(NORM_SAMPLES):
+        await post(db, ch, i + 1, text)
+    cur = await db.execute("SELECT text, norm FROM posts ORDER BY msg_id")
+    assert await cur.fetchall() == NORM_SAMPLES
+    await db.execute("UPDATE posts SET text = 'новый #тег' WHERE msg_id = 1")
+    assert await one(db, "SELECT norm FROM posts WHERE msg_id = 1") == ("новый",)
 
 
 async def test_state_defaults_and_set(db):

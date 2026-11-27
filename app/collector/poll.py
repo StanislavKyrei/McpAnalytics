@@ -1,17 +1,19 @@
 """Poll loop: one pass every `state.poll_minutes` or on `NOTIFY channel_changed`.
 
-A pass: skipped while `now < flood_until`; the session probe (`GetUsersRequest` of the account
-itself, a read): any failure but `FloodStop` (a dead session: `AuthKeyUnregisteredError`) fails
-the pass at once, `state.last_pass` gets `fatal` = the class name, no ping goes out (the
-healthcheck turns red); then `joins.process` (archived left, new joined);
-`active` channels -> messages with id > `last_collected_id`, oldest first, in batches of
-`batch_size`, each batch upserted and `last_collected_id` moved in one transaction (a failure
-resumes from there next pass). Then, once per `recheck_hours`, `recheck.check_channels`
-(username, title, membership) and `recheck` of recent posts of channels still active. A
-failing channel gets its error on the row and in `state.last_pass`; the pass goes on. Any
-other recheck failure -> `last_pass.errors["recheck"]` = class name, the recheck stays due.
-`FloodStop` (also on the probe) ends the pass (an unfinished recheck reruns next pass). Then
-`state.last_pass` and the healthcheck ping.
+A pass: skipped while `now < flood_until`; a disconnected client (Telethon spent its reconnect
+retries, or the first pass) is connected; the session probe (`GetUsersRequest` of the account
+itself, a read): a failure of either but `FloodStop` (a dead session: `AuthKeyUnregisteredError`)
+fails the pass at once, `state.last_pass` gets `fatal` = the class name (plus `net: true` for a
+network error: `OSError`, `TimeoutError`), no ping goes out (the healthcheck turns red); then
+`joins.process` (archived left, new joined); `active` channels -> messages with id >
+`last_collected_id`, oldest first, in batches of `batch_size`, each batch upserted and
+`last_collected_id` moved in one transaction (a failure resumes from there next pass). Then,
+once per `recheck_hours`, `recheck.check_channels` (username, title, membership) and
+`recheck` of recent posts of channels still active. A failing channel gets its error on the
+row and in `state.last_pass`; the pass goes on. Any other recheck failure ->
+`last_pass.errors["recheck"]` = class name, the recheck stays due. `FloodStop` (also on the
+probe) ends the pass (an unfinished recheck reruns next pass). Then `state.last_pass` and the
+healthcheck ping.
 """
 
 import asyncio
@@ -53,6 +55,9 @@ PING_TIMEOUT_S = 10
 
 # Unreadable channel -> status `error` with the fixed text CLOSED (concept «Записи в Telegram»).
 UNAVAILABLE = (ChannelPrivateError, ChannelInvalidError)
+# A failed connect or probe with these is a network failure (`last_pass.net`), not a dead session;
+# ConnectionError is an OSError.
+NET = (OSError, TimeoutError)
 
 ACTIVE = """
 SELECT id, tg_id, access_hash, last_collected_id, COALESCE(username, title, '#' || id)
@@ -148,7 +153,8 @@ async def run_pass(
 ) -> bool:
     """One pass; returns False if skipped because of `flood_until`.
 
-    A failed probe writes `last_pass` with `fatal` and returns True without joins and ping.
+    A disconnected client is connected first. A failed connect or probe writes `last_pass` with
+    `fatal` (and `net` for `NET` errors) and returns True without joins and ping.
     """
     if tg.flood_until is not None and now() < tg.flood_until:
         log.info("pass skipped: Telegram calls paused until %s", tg.flood_until.isoformat())
@@ -157,14 +163,20 @@ async def run_pass(
     errors: dict[str, str] = {}
     try:
         try:
+            if not tg.client.is_connected():  # Telethon gave up reconnecting (N20)
+                await tg.client.connect()
             await tg.call(GetUsersRequest(id=[InputUserSelf()]))  # session probe, a read
         except FloodStop:
             raise
         except Exception as e:
             fatal = type(e).__name__
+            net = isinstance(e, NET)
             async with pool.connection() as conn:
-                await write_last_pass(conn, now(), 0, {}, fatal=fatal)
-            log.error("pass failed: session check raised %s; run ops/login.sh", fatal)
+                await write_last_pass(conn, now(), 0, {}, fatal=fatal, net=net)
+            if net:
+                log.error("pass failed: Telegram unreachable (%s)", fatal)
+            else:
+                log.error("pass failed: session check raised %s; run ops/login.sh", fatal)
             return True
         errors |= await joins(tg, pool)
         async with pool.connection() as conn:
@@ -285,8 +297,7 @@ async def main(
                     await sleep(minutes * 60)
             await listen.execute(f"LISTEN {CHANNEL}")
             client = make_client(session, cfg.tg_api_id, cfg.tg_api_hash)
-            await client.connect()
-            try:
+            try:  # each pass connects the client if needed (`run_pass`)
                 await serve(client, pool, listen, ping=http_ping(cfg.healthcheck_url))
             finally:
                 await client.disconnect()

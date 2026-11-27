@@ -90,7 +90,7 @@ Item shapes (repeats are safe: `already saved`):
 4. Only after the user's «да» for that forecast: `remember(items=[{"type": "outcome", "forecast_id": 14, "status": "hit", "note": "…", "source_url": "https://t.me/rates_y/950"}])`; `status` is `hit`, `miss` or `unclear`. An outcome is final: never write one unasked or without a source.
 
 ### Errors
-A tool error is one line `ERROR <code>: <what>. <what to do>`: follow its advice. `remember` answers a line per item; fix only the failed ones. `bad_cursor` → restart the same `fetch_new` without a cursor (nothing is marked read before `mark_read`).
+A tool error is one line `ERROR <code>: <what>. <what to do>`: follow its advice. `remember` answers a line per item; fix only the failed ones. `bad_cursor` → restart the same `fetch_new` without a cursor (nothing is marked read before `mark_read`). `status` `last pass … (FAILED: …; check the session: ops/login.sh)` → tell the user the Telegram session must be renewed on the server; `(FAILED: Telegram unreachable: …)` → the collector retries every pass, mention it only.
 
 ### Other requests
 «Что думает @X», «дай всё по @X», adding a channel (`channels`, `channel_posts`) → `guide(section="channel")`. «Подробнее про пункт N», search in history, fact checks (`get_posts`, `search`) → `guide(section="deep")`. Compaction, card and topic templates → `guide(section="memory")`.

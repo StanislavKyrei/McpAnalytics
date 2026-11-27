@@ -187,3 +187,12 @@ async def test_write_last_pass(db):
         "errors": {},
         "fatal": "AuthKeyUnregisteredError",
     }
+
+    await write_last_pass(db, T0, 0, {}, fatal="ConnectionError", net=True)
+    assert await get_state(db, "last_pass") == {
+        "at": "2026-11-24T10:00:00+00:00",
+        "new_posts": 0,
+        "errors": {},
+        "fatal": "ConnectionError",
+        "net": True,
+    }

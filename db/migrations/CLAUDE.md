@@ -8,6 +8,7 @@ The only place the schema changes (Hard rule 7). Plain SQL, one file per change;
 - `002_collector.sql` — `channels.joined_at` (rolling 24 h join limit), `channels.old_usernames` (old refs keep resolving).
 - `003_memory.sql` — unique `dossier_ref_uq`, `forecasts_post_statement_uq`: repeated memory items insert nothing.
 - `004_subscription.sql` — `channels.member` (account is in the channel, default `false`; set `true` for existing `active`/`paused`), `channels.history_days` (`CHECK 1–365`, NULL = `state.history_days`).
+- `005_review_fixes.sql` — integrity in the schema (N26): `posts_channel_post_uq` `UNIQUE (channel_id, id)`, `posts_dup_of_check` (`dup_of <> id`), `posts_dup_idx` (`dup_of`, partial); generated `posts.norm` (text without links, hashtags, emoji) + `posts_norm_trgm_idx` (A5); `dossier_post_channel_fk`, `forecasts_post_channel_fk` (`(channel_id, post_id)` → `posts (channel_id, id)`); `forecasts_closed_check` (`open` ⇔ no `closed_at`); `dossier_note_uq` (`topic_id, text` of notes); `channels_invite_uq`; drops `cards_text_check`, `cards_head_check` (A15); trigger `read_state_forward_trg` (`read_state_forward()`: `read_until_id` never decreases).
 
 ## Contracts
 - Name `NNN_name.sql` (`migrate.NAME`); next number = highest + 1. The runner records `version` + file name in `schema_migrations`, which it creates itself (`CREATE_TABLE`), not a file.
@@ -16,29 +17,27 @@ The only place the schema changes (Hard rule 7). Plain SQL, one file per change;
   - `UNIQUE (channel_id, msg_id)` — `app/collector/store.py` upsert; `read_state` PK — `ADVANCE`, `READ_ALL` upserts; `topics.norm` UNIQUE — `remember` `ON CONFLICT (norm)`.
   - `channels_username_uq` on `lower(username)` — `targets.FIND`, `refs.BY_USERNAME`; `channels.status` `CHECK` — collector transitions and `channels` `MOVES` (recipe 5).
   - `cards_channel_uq` on `COALESCE(channel_id, 0)` — card key 0 = `_global` in `memory_read`, `memory_rewrite`, `app/cli/memory.py`; `cards_history_trg` — card versions for `memory_rewrite` and `card-restore`.
-  - `dossier_ref_uq`, `forecasts_post_statement_uq` — `ON CONFLICT DO NOTHING` in `remember`; `DROP_REPEATS` in `topic-merge`.
-- Hard `CHECK` limits repeat code limits (A15): `cards.text` ≤ 3500 ↔ `state.card_max`, `cards.head` ≤ 800 ↔ `state.head_max` (both checked by `memory_rewrite._card`), `forecasts.statement` ≤ 400 ↔ `remember.STATEMENT_MAX` (a constant, not a `state` key). `dossier.text` has no `CHECK`: `state.entry_max` is checked only in `remember`.
+  - `dossier_ref_uq`, `forecasts_post_statement_uq` — `ON CONFLICT DO NOTHING` in `remember`; `DROP_REPEATS` in `topic-merge`. `dossier_note_uq` — the same note text in a topic is stored once (a repeat raises `UniqueViolation`).
+  - `posts.norm` + `posts_norm_trgm_idx` — `app/collector/dedup.py` `MATCHES` (reprints, `%`); the column is the only definition of the normalization (literal emoji characters; values fixed by `tests/test_schema.py` `test_posts_norm`): a change is a new migration.
+- Each length limit has one source: card `text`/`head` only `state.card_max`/`head_max` (`memory_rewrite._card`; no DB `CHECK` since `005`), `dossier.text` only `state.entry_max` (`remember`), `forecasts.statement` ≤ 400 a DB `CHECK` mirrored by the constant `remember.STATEMENT_MAX`.
 
 ## Invariants
 - Hard rule 7: forward-only, one transaction each (the runner's `conn.transaction()`); a failing file rolls back whole, earlier ones stay.
-- Hard rule 5 in the DB = only `dossier` `CHECK` (a channel row other than `summary` needs `post_id`) and `REFERENCES posts`; that the post belongs to the channel is checked in code (`remember._post`). `note` only in `_global`, `covers_until` exactly for `summary` (`CHECK`).
+- Hard rule 5 in the DB = `dossier` `CHECK` (a channel row other than `summary` needs `post_id`) and `dossier_post_channel_fk`, `forecasts_post_channel_fk` (the post is of that channel; `channel_id` NULL = `_global` skips the check, MATCH SIMPLE); the code checks first for a readable error (`remember._post`). `note` only in `_global`, `covers_until` exactly for `summary` (`CHECK`).
+- Hard rule 6 in the DB: `read_state_forward_trg` keeps `read_until_id` at `GREATEST(OLD, NEW)` on every UPDATE (incl. `ON CONFLICT DO UPDATE`); a lower value is silently ignored, not an error.
 - Hard rule 9: every time column is `timestamptz`; `date` columns hold days in `state.timezone` (`remember` converts).
 
 ## How to change
-- Recipe 1 (table or column), recipe 7 (memory limit: `CHECK` + `state` key), recipe 5 (channel status), recipe 8 (index). Sample: `003_memory.sql` + `tests/test_schema.py` `test_cards_checks_unique_and_history` (each `CHECK` and unique index asserted).
+- Recipe 1 (table or column), recipe 7 (memory limit: one source, `state` key or `CHECK`), recipe 5 (channel status), recipe 8 (index). Sample: `003_memory.sql` + `tests/test_schema.py` `test_cards_checks_unique_and_history` (each `CHECK` and unique index asserted).
 - Update `docs/architecture/database.md` (file table and tables) in the same subtask; run `tests/test_schema.py`, `tests/test_migrate.py`, then the full suite (every test DB is migrated from these files).
 
 ## Traps
 - Never edit an applied file: the runner stores no checksum, so the server keeps the old schema while tests (fresh template) run the edited one.
 - No `BEGIN`/`COMMIT` in a file (plpgsql `BEGIN … END` inside `$$` is fine); `CREATE INDEX CONCURRENTLY` cannot run inside the runner's transaction, a plain `CREATE INDEX` blocks writes to the table while it builds.
 - A file not matching `NNN_name.sql` is silently skipped; a duplicate number makes `files` raise `ValueError`.
-- Raising `card_max`/`head_max` above the `CHECK` needs a migration, else the write fails inside `logged` (A15).
+- Test fixtures must obey `005`: a closed forecast needs `closed_at`, a channel's dossier row or forecast a post of that channel.
 
 ## Known issues
 - A4 `posts_tsv_idx`, `posts_trgm_idx` unused by `SEARCH`
-- A5 no index for normalized-text duplicate candidates
-- A6 no index on `posts.dup_of`
-- A15 `CHECK` 3500/800 duplicate `card_max`/`head_max`
-- A17 DB checks `post_id` presence, not the post's channel
 - A21 `tsv` has no Ukrainian configuration
 - A23 `tool_calls`, `digests` grow without cleanup

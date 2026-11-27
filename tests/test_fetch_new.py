@@ -374,9 +374,10 @@ async def fill(conn) -> dict[str, int]:
         (china, china_7, "2026-11-10", "hit"),
     ):
         await conn.execute(
-            "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status)"
-            " VALUES (%s, %s, '2026-10-01', %s, %s, %s)",
-            (cid, pid, deadline, f"сбудется к {deadline}", state),
+            "INSERT INTO forecasts (channel_id, post_id, made_at, deadline, statement, status,"
+            " closed_at) VALUES (%s, %s, '2026-10-01', %s, %s, %s,"
+            " CASE WHEN %s = 'open' THEN NULL ELSE %s::timestamptz END)",
+            (cid, pid, deadline, f"сбудется к {deadline}", state, state, deadline),
         )
     return {"econ": econ, "rates": rates, "china": china}
 

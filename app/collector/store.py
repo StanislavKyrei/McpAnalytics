@@ -104,12 +104,16 @@ async def write_last_pass(
     new_posts: int,
     errors: dict[str, str],
     fatal: str | None = None,
+    net: bool = False,
 ) -> None:
     """`state.last_pass` = {at: ISO 8601 UTC, new_posts, errors: {channel: error text}}.
 
-    A failed pass (session probe) adds `fatal` = the exception class name; others lack the key.
+    A failed pass (connect or session probe) adds `fatal` = the exception class name, and
+    `net: true` if it was a network failure; others lack both keys.
     """
     value = {"at": at.astimezone(UTC).isoformat(), "new_posts": new_posts, "errors": errors}
     if fatal is not None:
         value["fatal"] = fatal
+        if net:
+            value["net"] = True
     await set_state(conn, "last_pass", value)
