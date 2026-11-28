@@ -5,3 +5,5 @@
 5. OK: note saved · _global · Интересы · new topic · 17 chars
 6. OK: entry saved · _global · Ставки мира · new topic · 13 chars
 7. OK: entry saved · econ_x · Ставка ЦБ · 28 chars
+8. OK: entry saved · econ_x · Ставка ЦБ · 41 chars
+9. ERROR ref_limit: econ_x/1 already has 2 rows in Ставка ЦБ of econ_x. Add the new point to one of them via a topic summary (memory_rewrite kind=topic), or cite another post.

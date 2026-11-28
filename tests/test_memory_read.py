@@ -140,13 +140,13 @@ async def test_card_head_and_none(db):
 
 async def test_empty(db):
     out = await render(db, ["_global"], index=True, digests=3)
-    assert out == "# _global · no card\nindex: 0 topics · dossier 0/40 000 chars"
+    assert out == "# _global · no card\nindex: 0 topics · dossier 0/100 000 chars"
 
 
 async def test_name_without_username(db):
     cid = await channel(db, None, "Без имени")
     assert await render(db, [str(cid)], card="none", index=True) == (
-        "# Без имени\nindex: 0 topics · dossier 0/40 000 chars"
+        "# Без имени\nindex: 0 topics · dossier 0/100 000 chars"
     )
 
 
@@ -496,3 +496,116 @@ async def test_many_blocks_page_on(db):
 async def test_topic_errors(db, args):
     await fill_topics(db)
     assert (await memory_read(db, **args)).startswith("ERROR bad_args: ")
+
+
+# `refs_only` (P7 3.1).
+
+
+async def fill_refs(db) -> int:
+    """spydell_finance: «Нефть» with a summary folding an entry and a shift repeating a post,
+    «Ставка ЦБ» with entries out of msg_id order and a revoked one, 2 forecasts;
+    `_global`: «Нефть» with a note and entries on posts of two channels."""
+    spy = await channel(db, "spydell_finance")
+    other = await channel(db, None, "Без имени")
+    await db.execute("UPDATE channels SET tg_id = 777 WHERE id = %s", (other,))
+    oil, rate = await topic(db, "Нефть"), await topic(db, "Ставка ЦБ")
+    p = {
+        m: await post(db, spy, m) for m in (10109, 10114, 10203, 10225, 10229, 10231, 10260, 10300)
+    }
+    await say(db, spy, oil, "entry", "2026-11-01", "нефть 80", p[10229])
+    await say(db, spy, oil, "summary", "2026-11-05", "нефть растёт", covers="2026-11-05")
+    await say(db, spy, oil, "entry", "2026-11-10", "нефть 85", p[10225])
+    await say(db, spy, oil, "shift", "2026-11-11", "было: 80 → стало: 90", p[10225])
+    await say(db, spy, rate, "entry", "2026-11-12", "ставку повысят", p[10260])
+    await say(db, spy, rate, "entry", "2026-11-02", "ставку сохранят", p[10109])
+    await say(db, spy, rate, "shift", "2026-11-03", "было: снизят → стало: нет", p[10114])
+    await say(db, spy, rate, "entry", "2026-11-13", "отозвано", p[10300], revoked=True)
+    for fid, msg_id in ((21, 10231), (22, 10203)):
+        await forecast(
+            db,
+            spy,
+            p,
+            fid,
+            msg_id,
+            f"прогноз {fid}",
+            "2026-11-01",
+            "2026-12-01",
+            False,
+            "open",
+            None,
+            None,
+            None,
+        )
+    await say(db, None, oil, "note", "2026-11-14", "слежу за нефтью")
+    await say(db, None, oil, "entry", "2026-11-15", "нефть у spydell", p[10229])
+    await say(db, None, oil, "entry", "2026-11-16", "нефть без имени", await post(db, other, 5))
+    return spy
+
+
+async def test_refs_snapshot(db, snapshot):
+    await fill_refs(db)
+    out = await render(db, ["spydell_finance"], card="head", refs_only=True)
+    snapshot("memory_read_refs", out)
+
+
+async def test_refs_global_and_empty(db):
+    """`_global` shows full refs, no forecasts; a channel without memory a bare header."""
+    await fill_refs(db)
+    await channel(db, "empty_x")
+    out = await render(db, ["_global", "empty_x"], refs_only=True)
+    assert out.splitlines() == [
+        "# _global · refs · 2 refs in 1 topic",
+        "- Нефть: c/777/5, spydell_finance/10229",
+        "# empty_x · refs · 0 refs",
+    ]
+
+
+async def test_refs_forecasts_only(db):
+    await fill_refs(db)
+    rates = await channel(db, "rates_y")
+    await forecast(
+        db,
+        rates,
+        {1: await post(db, rates, 1)},
+        30,
+        1,
+        "прогноз",
+        "2026-11-01",
+        "2026-12-01",
+        False,
+        "hit",
+        "2026-12-01 08:00+00",
+        None,
+        None,
+    )
+    out = await render(db, ["rates_y"], refs_only=True)
+    assert out == "# rates_y · refs · 1 ref in 1 topic\n- Прогнозы: 1"
+
+
+async def test_refs_skip(db, small_pages):
+    await fill_refs(db)
+    await channel(db, "empty_x")
+    await set_state(db, "page_chars", 200)
+    args = {"channels": ["spydell_finance", "_global", "empty_x"], "refs_only": True}
+    first = await render(db, **args)
+    assert len(first) <= 200
+    body, skip = pages(first)
+    assert body.startswith("# spydell_finance · refs") and skip == 1
+    rest = await render(db, **args, skip=skip)
+    assert rest.startswith("# _global · refs") and "spydell_finance · refs" not in rest
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"index": True},
+        {"topics": ["Нефть"]},
+        {"forecasts": "open"},
+        {"digests": 1},
+        {"skip": 1},
+    ],
+)
+async def test_refs_bad_args(db, extra):
+    await fill_refs(db)
+    out = await memory_read(db, ["spydell_finance"], refs_only=True, **extra)
+    assert re.fullmatch(r"ERROR bad_args: [^\n]+\. [^\n]+", out)

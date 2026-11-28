@@ -82,7 +82,7 @@ async def fill(conn) -> None:
     noname = await channel(conn, None, title="Без имени")
     await channel(conn, "closed_chan", status="error", error="инвайт истёк или неверен")
     await channel(conn, "old_arch", status="archived", error="канал закрыт для аккаунта")
-    await channel(conn, "broken_z", error="TimeoutError")
+    broken = await channel(conn, "broken_z", error="TimeoutError")
     await channel(conn, "queued_q", status="new", tg_id=1008)  # join queue: 1
     await conn.execute("UPDATE channels SET joined_at = now() WHERE id = ANY(%s)", ([econ, rates],))
 
@@ -105,6 +105,9 @@ async def fill(conn) -> None:
     china_10 = await post(conn, china, 10)
     await post(conn, china, 11)
     await post(conn, noname, 1)  # no read_state row: everything is unread
+    await read_until(conn, broken, 3)  # broken_z: id 2 missing, nothing unread
+    await post(conn, broken, 1)
+    await post(conn, broken, 3)
 
     await forecast(conn, econ, econ_101, "2026-11-20")
     await forecast(conn, china, china_10, "2026-10-30")
@@ -158,6 +161,40 @@ async def test_no_pass_yet(db):
     await channel(db, "closed_chan", status="error", error="канал закрыт для аккаунта")
     lines = (await render(db, NOW)).splitlines()
     assert lines[3] == "errors: closed_chan (канал закрыт для аккаунта) · collector: no pass yet"
+
+
+def gaps_line(out: str) -> str:
+    return next(line for line in out.splitlines() if line.startswith("gaps "))
+
+
+async def test_gaps_in_window(db):
+    """Missing ids among stored posts dated within `gap_days`, by count desc; ads and deleted
+    posts are stored, so no gap; a post older than the window is not counted."""
+    assert gaps_line(await render(db, NOW)) == "gaps 7d: none"
+    econ = await channel(db, "econ_x")
+    rates = await channel(db, "rates_y")
+    await post(db, econ, 1, date=NOW - timedelta(days=8))  # outside the window: 2-4 not counted
+    await post(db, econ, 5)
+    await post(db, econ, 6, is_ad=True)
+    await post(db, econ, 7, deleted_at=NOW)
+    await post(db, econ, 9)  # id 8 missing
+    await post(db, rates, 10)
+    await post(db, rates, 13)  # ids 11, 12 missing
+    lines = (await render(db, NOW)).splitlines()
+    at = lines.index("errors: none · collector: no pass yet")
+    assert lines[at + 1] == "gaps 7d: 3 missing ids · rates_y 2 · econ_x 1"
+    await set_state(db, "gap_days", 10)
+    assert gaps_line(await render(db, NOW)) == "gaps 10d: 6 missing ids · econ_x 4 · rates_y 2"
+
+
+async def test_gaps_more_than_three_channels(db):
+    for name, last in [("a_ch", 3), ("b_ch", 4), ("c_ch", 5), ("d_ch", 3), ("e_ch", 3)]:
+        cid = await channel(db, name)
+        await post(db, cid, 1)
+        await post(db, cid, last)
+    assert gaps_line(await render(db, NOW)) == (
+        "gaps 7d: 8 missing ids · c_ch 3 · b_ch 2 · a_ch 1 · +2 channels"
+    )
 
 
 @pytest.mark.parametrize(

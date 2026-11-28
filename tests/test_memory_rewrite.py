@@ -65,7 +65,7 @@ async def test_answers(db, snapshot):
         await memory_rewrite(db, "card", "econ_x", CARD_V2, head="Ждёт рецессии.", version=1),
         await memory_rewrite(db, "card", "econ_x", CARD_V1, version=1),
         await memory_rewrite(db, "card", "_global", "## Сюжеты\n- Ставки мира"),
-        await memory_rewrite(db, "card", "econ_x", "x" * 3501, version=2),
+        await memory_rewrite(db, "card", "econ_x", "x" * 4501, version=2),
     ]
     snapshot("memory_rewrite", "\n".join(out))
 
@@ -175,7 +175,7 @@ async def test_too_long(db):
     )
     assert await memory_rewrite(db, "card", "econ_x", "x" * 11, version=1) == (
         "ERROR too_long: text has 11 chars, over 10."
-        " Fold old journal lines into the line, keep at most 6 theses."
+        " Fold old journal lines into the line, keep at most 9 theses."
     )
     assert await memory_rewrite(db, "card", "econ_x", "x", head="123456", version=1) == (
         "ERROR too_long: head has 6 chars, over 5. Keep the head to 2-4 lines."

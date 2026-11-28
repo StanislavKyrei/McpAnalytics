@@ -65,7 +65,7 @@ VALUES (%(cid)s, %(tid)s, 'summary', %(day)s, %(text)s, %(covers)s)
 
 # What to do when a text is too long.
 SHORTEN = {
-    "text": "Fold old journal lines into the line, keep at most 6 theses",
+    "text": "Fold old journal lines into the line, keep at most 9 theses",
     "head": "Keep the head to 2-4 lines",
 }
 

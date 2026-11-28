@@ -8,8 +8,10 @@ from zoneinfo import ZoneInfo
 import pytest
 from telethon.tl.types import (
     PageBlockList,
+    PageBlockPhoto,
     PageBlockTable,
     PageBlockTitle,
+    PageCaption,
     PageListItemText,
     PageTableCell,
     PageTableRow,
@@ -324,6 +326,17 @@ async def test_get_posts_rich_in_full(db):
     out = await get_posts(db, ["econ_x/1"])
     assert len(out) <= await get_state(db, "page_chars") and "[cut, " not in out
     assert out.split("\n")[1] == f"> {RICH_TITLE}" and post_lines(out) == text
+
+
+async def test_get_posts_media_marks_are_quoted_text(db):
+    """P7 5.2: a `[photo]` line of a rich post is shown quoted, as data."""
+    cid = await channel(db, "econ_x")
+    caption = PageCaption(TextPlain("Карта поставок"), TextPlain(""))
+    text = rich_text(rich("Абзац.", PageBlockPhoto(1, caption)))
+    assert text == "Абзац.\n[photo]\nКарта поставок"
+    await post(db, cid, 1, text)
+    out = await get_posts(db, ["econ_x/1"])
+    assert out.split("\n")[1:] == ["> Абзац.", "> [photo]", "> Карта поставок"]
 
 
 @pytest.mark.parametrize("mode", ["full", "brief", "headlines"])

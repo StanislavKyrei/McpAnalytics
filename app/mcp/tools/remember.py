@@ -4,10 +4,11 @@
     1. OK: entry saved · econ_x · Ставка ЦБ · 2 840 chars
     2. OK: shift saved · econ_x · Инфляция · new topic · 61 chars
     3. OK: entry already saved · econ_x · Ставка ЦБ · 4 620 chars · needs_compaction
-    4. OK: note saved · _global · Интересы · 80 chars · dossier_near_limit 36 080/40 000
+    4. OK: note saved · _global · Интересы · 80 chars · dossier_near_limit 90 080/100 000
     5. OK: forecast saved · econ_x · #14 · due ~2026-12-20
     6. OK: outcome saved · econ_x · #9 · hit · hit 3 of 7
     7. ERROR ref_wrong_channel: rates_y/881 is a post of rates_y, not of econ_x. Write …
+    8. ERROR ref_limit: econ_x/4512 already has 2 rows in Ставка ЦБ of econ_x. Add …
 
 A line per item, in the order given; each item is checked and written alone in its own savepoint,
 so an error in one leaves the others; a DB error of one item → `N. ERROR server_error: … (<Class>)`
@@ -15,11 +16,13 @@ so an error in one leaves the others; a DB error of one item → `N. ERROR serve
 `entry` / `shift` (`channel`, `topic`, `text`, `ref`, `new_topic`?) go into a dossier topic,
 dated by the local day of the post; the ref must be a stored post of that channel (`_global`:
 of any channel). `note` (`topic`, `text`, `new_topic`?, `channel` only `_global`) = the reader's
-own words in `_global`, dated today. A repeat (channel + topic + ref + type; a note: + text)
-writes nothing. `forecast` (`channel`, `statement`, `deadline`, `deadline_estimated`?, `ref`) =
-the channel author's checkable statement, made on the local day of its post (a repeat = the same
-post and statement). `outcome` (`forecast_id`, `status`, `note`, `source_url`?) closes an open
-forecast; the same outcome again writes nothing, another one is refused.
+own words in `_global`, dated today. A repeat (channel + topic + ref + text, any type; a note:
+topic + text) writes nothing; at most `state.ref_entries_max` rows of a channel topic cite one
+post, another one → `ref_limit`. `forecast` (`channel`, `statement`, `deadline`,
+`deadline_estimated`?, `ref`) = the channel author's checkable statement, made on the local day
+of its post (a repeat = the same post and statement). `outcome` (`forecast_id`, `status`,
+`note`, `source_url`?) closes an open forecast; the same outcome again writes nothing, another
+one is refused.
 """
 
 from collections.abc import Awaitable, Callable
@@ -77,19 +80,27 @@ FROM channels c LEFT JOIN posts p ON p.channel_id = c.id AND p.msg_id = %s
 WHERE c.id = %s
 """
 
-# A repeat: the same channel, topic, type and post (`dossier_ref_uq`); a note: the same topic and
-# text (`dossier_note_uq`).
+# A repeat: the same channel, topic, post and text, any kind (`dossier_ref_text_uq`); a note: the
+# same topic and text (`dossier_note_uq`).
 EXISTS = """
 SELECT EXISTS (
   SELECT 1 FROM dossier
-  WHERE COALESCE(channel_id, 0) = %(ch)s AND topic_id = %(topic)s AND kind = %(kind)s
-    AND (post_id = %(post)s
-         OR (%(post)s::bigint IS NULL AND post_id IS NULL AND text = %(text)s))
+  WHERE COALESCE(channel_id, 0) = %(ch)s AND topic_id = %(topic)s AND text = %(text)s
+    AND (post_id = %(post)s OR (%(post)s::bigint IS NULL AND post_id IS NULL AND kind = 'note'))
 )
 """
 
-# No conflict target: `dossier_ref_uq` and `dossier_note_uq` are both arbiters, so a parallel
-# same entry, shift or note waits for the other call and inserts nothing (N3).
+# Serializes entries and shifts of one topic (as `memory_rewrite.TOPIC_ID`): a parallel call
+# waits for the commit, then counts its rows (N3).
+TOPIC_LOCK = "SELECT 1 FROM topics WHERE id = %s FOR UPDATE"
+# Rows of any kind citing one post in a channel topic (`ref_limit`).
+REF_ROWS = """
+SELECT count(*) FROM dossier
+WHERE COALESCE(channel_id, 0) = %s AND topic_id = %s AND post_id = %s
+"""
+
+# No conflict target: `dossier_ref_text_uq` and `dossier_note_uq` are both arbiters, so a
+# parallel same entry, shift or note waits for the other call and inserts nothing (N3).
 INSERT = """
 INSERT INTO dossier (channel_id, topic_id, kind, date, text, post_id)
 VALUES (%(cid)s, %(topic)s, %(kind)s, %(day)s, %(text)s, %(post)s)
@@ -119,6 +130,7 @@ class Limits:
     now: datetime  # UTC: `closed_at` of an outcome
     today: date  # local day: the date of a note
     entry_max: int
+    ref_max: int  # dossier rows citing one post in a channel topic
     similar: float
     soft: int
     top: int
@@ -128,8 +140,8 @@ class Limits:
 
 async def _limits(conn: AsyncConnection, now: datetime) -> Limits:
     tz = await local_tz(conn)
-    keys = ("entry_max", "topic_similar", "topic_soft", "topic_max", "dossier_warn")
-    values = [await get_state(conn, key) for key in (*keys, "dossier_channel_max")]
+    keys = ("entry_max", "ref_entries_max", "topic_similar", "topic_soft", "topic_max")
+    values = [await get_state(conn, key) for key in (*keys, "dossier_warn", "dossier_channel_max")]
     return Limits(tz, now, now.astimezone(tz).date(), *values)
 
 
@@ -149,8 +161,9 @@ async def _channel_name(conn: AsyncConnection, cid: int | None) -> str:
 
 async def _post(
     conn: AsyncConnection, ref: str, cid: int | None, name: str, tz: ZoneInfo
-) -> tuple[int, date]:
-    """Id and local day of the stored post `ref`; in a channel it must be that channel's post."""
+) -> tuple[int, date, str]:
+    """Id, local day and canonical ref of the stored post `ref`; in a channel it must be that
+    channel's post."""
     ch, msg_id = await resolve_ref(conn, ref)
     username, tg_id, owner, post_id, at = await (await conn.execute(POST, (msg_id, ch))).fetchone()
     shown = ref_of(username, tg_id, msg_id)
@@ -166,7 +179,7 @@ async def _post(
             f"{shown} is a post of {owner}, not of {name}",
             "Write to a channel's memory only its author's words, with a ref to its own post",
         )
-    return post_id, at.astimezone(tz).date()
+    return post_id, at.astimezone(tz).date(), shown
 
 
 async def _topic(
@@ -215,6 +228,10 @@ async def _topic_chars(conn: AsyncConnection, cid: int | None, tid: int) -> int:
     return sizes[0].chars if sizes else 0
 
 
+async def _ref_rows(conn: AsyncConnection, cid: int | None, tid: int, post_id: int) -> int:
+    return (await (await conn.execute(REF_ROWS, (cid or 0, tid, post_id))).fetchone())[0]
+
+
 async def _dossier(conn: AsyncConnection, kind: str, item: dict[str, Any], lim: Limits) -> str:
     """An `entry`, `shift` or `note` row; the answer after `OK: `."""
     if kind == "note":
@@ -228,9 +245,9 @@ async def _dossier(conn: AsyncConnection, kind: str, item: dict[str, Any], lim: 
     else:
         cid = await resolve_channel(conn, _text(item, "channel"))
     name = await _channel_name(conn, cid)
-    post_id, day = None, lim.today
+    post_id, day, ref = None, lim.today, None
     if kind != "note":
-        post_id, day = await _post(conn, _text(item, "ref"), cid, name, lim.tz)
+        post_id, day, ref = await _post(conn, _text(item, "ref"), cid, name, lim.tz)
     text = _text(item, "text")
     if len(text) > lim.entry_max:
         raise ToolError(
@@ -245,9 +262,18 @@ async def _dossier(conn: AsyncConnection, kind: str, item: dict[str, Any], lim: 
 
     fresh = True  # False = a repeat: nothing is written
     if tid is not None:
-        args = {"ch": cid or 0, "topic": tid, "kind": kind, "post": post_id, "text": text}
+        if post_id is not None:
+            await conn.execute(TOPIC_LOCK, (tid,))
+        args = {"ch": cid or 0, "topic": tid, "post": post_id, "text": text}
         if (await (await conn.execute(EXISTS, args)).fetchone())[0]:
             fresh = False
+        elif post_id is not None and await _ref_rows(conn, cid, tid, post_id) >= lim.ref_max:
+            raise ToolError(
+                "ref_limit",
+                f"{ref} already has {lim.ref_max} rows in {title} of {name}",
+                "Add the new point to one of them via a topic summary"
+                " (memory_rewrite kind=topic), or cite another post",
+            )
         elif (chars := await _topic_chars(conn, cid, tid)) > lim.top:
             raise ToolError(
                 "topic_full",
@@ -281,7 +307,7 @@ async def _forecast(conn: AsyncConnection, kind: str, item: dict[str, Any], lim:
             "bad_args", "_global has no forecasts", "Write a forecast to its author's channel"
         )
     name = await _channel_name(conn, cid)
-    post_id, made = await _post(conn, _text(item, "ref"), cid, name, lim.tz)
+    post_id, made, _ = await _post(conn, _text(item, "ref"), cid, name, lim.tz)
     statement = _text(item, "statement")
     if len(statement) > STATEMENT_MAX:
         raise ToolError(

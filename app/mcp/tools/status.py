@@ -8,8 +8,9 @@
       part 1/3 ≈ 88k · Экономика: #1, #3, #7
       …
     errors: closed_chan (invite expired) · collector idle > 60 min: no
+    gaps 7d: 3 missing ids · econ_x 2 · rates_y 1
     forecasts overdue 2: econ_x#14 (12-20) · macro_z#3 (11-30)
-    memory: 3 topics need compaction · econ_x dossier 36 800/40 000
+    memory: 3 topics need compaction · econ_x dossier 91 800/100 000
 
 Unread = posts of reader 1 with `msg_id > read_until_id`, not deleted, not ads, not duplicates,
 of `active` and `error` channels (`READABLE`: not while `new`/`joining` load history, not
@@ -17,11 +18,13 @@ of `active` and `error` channels (`READABLE`: not while `new`/`joining` load his
 tables give the same lines with zeros. The volume estimate per mode (`unread_channels`) is what
 the `fetch_new` pages of that mode would hold, in thousands of chars rounded up. The plan of
 parts of `mode` (`app/mcp/parts.py`) is shown only when the unread needs more than one part.
+`gaps` = missing message ids among the stored posts of the last `gap_days` days per channel
+(ads and deleted posts are stored; skipped service messages count): information, not an error.
 """
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from math import ceil
 from zoneinfo import ZoneInfo
 
@@ -114,6 +117,20 @@ ERRORS = f"""
 SELECT {NAME}, c.error FROM channels c
 WHERE c.error IS NOT NULL AND c.status <> 'archived' ORDER BY c.id
 """
+
+# Missing message ids per channel among its stored posts dated from `since` (ads and deleted
+# posts are stored, so they are no gap; service messages the collector skips are). A `LATERAL`
+# per channel reads only its window through `posts_ch_date_idx`.
+GAPS = f"""
+SELECT {NAME}, g.missing FROM channels c
+CROSS JOIN LATERAL (
+  SELECT max(p.msg_id) - min(p.msg_id) + 1 - count(*) AS missing
+  FROM posts p WHERE p.channel_id = c.id AND p.date >= %s
+) g
+WHERE g.missing > 0
+ORDER BY g.missing DESC, 1
+"""
+GAPS_SHOWN = 3  # channels named in the `gaps` line, the rest as `+N channels`
 
 OVERDUE = f"""
 SELECT {NAME}, f.id, f.deadline FROM forecasts f JOIN channels c ON c.id = f.channel_id
@@ -261,6 +278,20 @@ async def _errors(conn: AsyncConnection, now: datetime) -> str:
     return f"errors: {errors}{SEP}collector idle > {stale} min: {'yes' if idle else 'no'}"
 
 
+async def _gaps(conn: AsyncConnection, now: datetime) -> str:
+    days = await get_state(conn, "gap_days")
+    rows = await (await conn.execute(GAPS, (now - timedelta(days=days),))).fetchall()
+    if not rows:
+        return f"gaps {days}d: none"
+    total = sum(n for _, n in rows)
+    parts = [f"gaps {days}d: {total} missing id{'' if total == 1 else 's'}"]
+    parts += [f"{name} {n}" for name, n in rows[:GAPS_SHOWN]]
+    more = len(rows) - GAPS_SHOWN
+    if more > 0:
+        parts.append(f"+{more} channel{'' if more == 1 else 's'}")
+    return SEP.join(parts)
+
+
 async def _forecasts(conn: AsyncConnection, today: date) -> str:
     cur = await conn.execute(OVERDUE, (today,))
     rows = await cur.fetchall()
@@ -302,6 +333,7 @@ async def render(
         *_unread(rows),
         *plan_lines(rows, mode, await get_state(conn, "part_chars"), max_parts),
         await _errors(conn, now),
+        await _gaps(conn, now),
         await _forecasts(conn, now.astimezone(tz).date()),
         await _memory(conn),
     ]
@@ -313,5 +345,5 @@ async def render(
 @tool_errors
 async def status(conn: AsyncConnection, mode: str = "full", max_parts: int | None = None) -> str:
     """Start every reading here: collector health, joins, unread by group with its size per mode,
-    the plan of parts of mode within max_parts, errors, overdue forecasts, memory to compact."""
+    the plan of parts of mode within max_parts, errors, id gaps, overdue forecasts, memory."""
     return await render(conn, _utcnow(), mode, max_parts)

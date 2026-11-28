@@ -83,10 +83,11 @@ WHERE topic_id IN (%(a)s, %(b)s) AND kind = 'summary' AND revoked_at IS NULL
   AND COALESCE(channel_id, 0) = ANY(%(mixed)s::bigint[])
 RETURNING COALESCE(channel_id, 0)
 """
-# A row of the source repeating a target row (`dossier_ref_uq`) would block the move.
+# A row of the source repeating a target row (same channel, post and text, any kind:
+# `dossier_ref_text_uq`) would block the move.
 DROP_REPEATS = """
 DELETE FROM dossier a USING dossier b
-WHERE a.topic_id = %(a)s AND b.topic_id = %(b)s AND a.post_id = b.post_id AND a.kind = b.kind
+WHERE a.topic_id = %(a)s AND b.topic_id = %(b)s AND a.post_id = b.post_id AND a.text = b.text
   AND COALESCE(a.channel_id, 0) = COALESCE(b.channel_id, 0)
 """
 
@@ -168,7 +169,7 @@ async def _topic_row(conn: AsyncConnection, title: str) -> tuple[int, str]:
 async def topic_merge(conn: AsyncConnection, source: str, target: str) -> list[str]:
     """Move every dossier row of `source` into `target` and delete the `source` topic.
 
-    A source row repeating a target row (same channel, post and kind) is dropped. In a channel
+    A source row repeating a target row (same channel, post and text) is dropped. In a channel
     where both topics have rows, their summaries are revoked (each covered only its own topic),
     so the merged topic is read whole until it is summarized again.
     """

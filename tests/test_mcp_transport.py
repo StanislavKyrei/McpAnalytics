@@ -95,6 +95,7 @@ async def test_tools_and_annotations(mcp_db):
         "forecasts",
         "digests",
         "skip",
+        "refs_only",
     }
     assert set(tools["remember"].input_schema["properties"]) == {"items"}
     assert set(tools["memory_rewrite"].input_schema["properties"]) == {
@@ -144,7 +145,13 @@ EVERY_TOOL = {
     "get_posts": {"refs": ["econ_x/1"]},
     "channel_posts": {"channel": "econ_x"},
     "search": {"query": "нефть"},
-    "memory_read": {"channels": ["_global"], "index": True, "digests": 1, "skip": 0},
+    "memory_read": {
+        "channels": ["_global"],
+        "index": True,
+        "digests": 1,
+        "skip": 0,
+        "refs_only": False,
+    },
     "remember": {
         "items": [{"type": "note", "topic": "Интересы", "text": "secret note text"}],
     },

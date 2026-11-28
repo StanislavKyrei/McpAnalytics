@@ -77,6 +77,8 @@ async def test_batch_lines(db, snapshot):
             {"type": "note", "topic": "Интересы", "text": "Слежу за ставкой."},
             item(channel="_global", topic="Ставки мира", ref="rates_y/7", text="Обе о ставке."),
             item(ref="econ_x/2", text="Повтор позиции."),
+            item(text="Вторая мысль."),  # another text on econ_x/1: its second row
+            item(type="shift", text="Третья."),  # a third row on econ_x/1: ref_limit
         ],
         NOW,
     )
@@ -95,6 +97,7 @@ async def test_batch_lines(db, snapshot):
         (None, "Ставки мира", "entry", date(2026, 11, 24), "Обе о ставке.", await post_id(db, 7)),
         # The post's day in Tbilisi, not in UTC.
         (econ, "Ставка ЦБ", "entry", date(2026, 11, 25), "Повтор позиции.", await post_id(db, 2)),
+        (econ, "Ставка ЦБ", "entry", date(2026, 11, 24), "Вторая мысль.", await post_id(db, 1)),
     ]
 
 
@@ -104,17 +107,65 @@ async def post_id(db, msg_id: int) -> int:
 
 async def test_repeat_writes_nothing(db):
     await setup(db)
-    batch = [item(), item(type="shift"), {"type": "note", "topic": "Интересы", "text": "Слежу."}]
+    shift = item(type="shift", text="Было → стало.")
+    batch = [item(), shift, {"type": "note", "topic": "Интересы", "text": "Слежу."}]
     first = await save(db, batch, NOW)
-    again = await save(db, batch + [item(text="Другой текст, тот же ref.")], NOW)
+    # A repeat = channel + topic + ref + text, whatever the type.
+    again = await save(db, batch + [item(type="shift")], NOW)
     assert "already" not in first
     assert again.splitlines() == [
         "1. OK: entry already saved · econ_x · Ставка ЦБ · 26 chars",
         "2. OK: shift already saved · econ_x · Ставка ЦБ · 26 chars",
         "3. OK: note already saved · _global · Интересы · 6 chars",
-        "4. OK: entry already saved · econ_x · Ставка ЦБ · 26 chars",
+        "4. OK: shift already saved · econ_x · Ставка ЦБ · 26 chars",
     ]
     assert len(await rows(db)) == 3
+
+
+REF_LIMIT = (
+    "ERROR ref_limit: econ_x/{} already has {} rows in Ставка ЦБ of econ_x. Add the new point to"
+    " one of them via a topic summary (memory_rewrite kind=topic), or cite another post."
+)
+
+
+async def test_ref_limit(db):
+    """At most `ref_entries_max` rows of any type cite one post in a channel topic; a repeat is
+    never refused, neither by `ref_limit` nor by `topic_full`."""
+    await setup(db)
+    out = await save(
+        db,
+        [
+            item(),
+            item(text="Вторая мысль."),
+            item(text="Третья мысль."),
+            item(type="shift", ref="econ_x/2", text="Было → стало."),
+            item(ref="econ_x/2", text="Слова о другом."),
+            item(type="shift", ref="econ_x/2", text="Снова сдвиг."),
+        ],
+        NOW,
+    )
+    assert out.splitlines() == [
+        "1. OK: entry saved · econ_x · Ставка ЦБ · 13 chars",
+        "2. OK: entry saved · econ_x · Ставка ЦБ · 26 chars",
+        f"3. {REF_LIMIT.format(1, 2)}",
+        "4. OK: shift saved · econ_x · Ставка ЦБ · 39 chars",
+        "5. OK: entry saved · econ_x · Ставка ЦБ · 54 chars",
+        f"6. {REF_LIMIT.format(2, 2)}",
+    ]
+    await set_state(db, "topic_max", 10)
+    out = await save(db, [item(), item(text="Вторая мысль.")], NOW)
+    assert out.splitlines() == [
+        "1. OK: entry already saved · econ_x · Ставка ЦБ · 54 chars",
+        "2. OK: entry already saved · econ_x · Ставка ЦБ · 54 chars",
+    ]
+    await set_state(db, "topic_max", 6000)
+    await set_state(db, "ref_entries_max", 3)  # the limit is read from `state`
+    out = await save(db, [item(text="Третья мысль."), item(text="Четвёртая.")], NOW)
+    assert out.splitlines() == [
+        "1. OK: entry saved · econ_x · Ставка ЦБ · 67 chars",
+        f"2. {REF_LIMIT.format(1, 3)}",
+    ]
+    assert len(await rows(db)) == 5
 
 
 @pytest.mark.parametrize("items", [[], [item()] * 51])
@@ -197,18 +248,18 @@ async def test_topic_full_and_warnings(db):
             item(text="я" * 20),  # 20: not over soft
             item(ref="econ_x/2", text="я" * 11),  # 31: soft and warn passed
             item(type="shift", text="я" * 5),  # 31 > topic_max: full
-            item(),  # a repeat of item 1 is no new entry: not refused
+            item(text="я" * 20),  # a repeat of item 1 is no new entry: not refused
         ],
         NOW,
     )
     assert out.splitlines() == [
         "1. OK: entry saved · econ_x · Ставка ЦБ · 20 chars",
         "2. OK: entry saved · econ_x · Ставка ЦБ · 31 chars · needs_compaction"
-        " · dossier_near_limit 31/40 000",
+        " · dossier_near_limit 31/100 000",
         "3. ERROR topic_full: Ставка ЦБ of econ_x has 31 chars, over 30. Compact it with"
         " memory_rewrite(kind=topic), then repeat this item.",
         "4. OK: entry already saved · econ_x · Ставка ЦБ · 31 chars · needs_compaction"
-        " · dossier_near_limit 31/40 000",
+        " · dossier_near_limit 31/100 000",
     ]
 
 
@@ -265,6 +316,35 @@ async def test_parallel_notes_one_row(db_commit):
         assert answers == ["1. OK: note already saved · _global · Интересы · 17 chars"]
         await second.commit()
         assert await one(first, "SELECT count(*) FROM dossier WHERE kind = 'note'") == 1
+
+
+async def test_parallel_texts_on_one_ref(db_commit):
+    """N3: two different texts on a post that already has one row, from two connections at once:
+    the topic row lock (`TOPIC_LOCK`) makes the second count the first, so it gets `ref_limit`."""
+    async with await connect(db_commit) as conn:
+        await setup(conn)
+        assert (await save(conn, [item()], NOW)).startswith("1. OK: entry saved")
+    waiting = (
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with await connect(db_commit) as first, await connect(db_commit) as second:
+        assert (await save(first, [item(text="Вторая мысль.")], NOW)).startswith("1. OK: entry")
+        async with anyio.create_task_group() as tg:
+            answers = []
+
+            async def other() -> None:
+                answers.append(await save(second, [item(text="Третья мысль.")], NOW))
+
+            tg.start_soon(other)
+            with anyio.fail_after(5):
+                while await one(first, waiting) == 0:
+                    await anyio.sleep(0.05)
+            assert answers == []
+            await first.commit()
+        assert answers == [f"1. {REF_LIMIT.format(1, 2)}"]
+        await second.commit()
+        assert await one(first, "SELECT count(*) FROM dossier") == 2
 
 
 # Forecasts and outcomes (4.5).

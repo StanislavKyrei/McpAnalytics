@@ -10,5 +10,6 @@ plan full: 3 parts of ≤ 5k chars
   part 2/3 ≈ 3k · Китай, no group: #2, #3, #6
   part 3/3 ≈ 5k · Россия (2/2), Экономика: #1, #5
 errors: none · collector: no pass yet
+gaps 7d: none
 forecasts overdue 0
-memory: 0 topics need compaction · dossier 0/40 000
+memory: 0 topics need compaction · dossier 0/100 000
