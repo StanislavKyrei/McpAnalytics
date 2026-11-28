@@ -68,6 +68,13 @@ Concept «Цикл опроса» step 4: edits, deletions, views and forwards o
 - An asked id not returned as a `Message` (Telegram answers `MessageEmpty` for deleted ones) → `deleted_at = now`, text kept; deleted posts are not asked again.
 - All channels done (failures recorded, not retried) → `done(conn, began)` writes `last_recheck_at` = the recheck's start. `FloodStop` skips it, so the next pass rechecks again (updates are idempotent). Any other exception escaping the check or the recheck (`run_pass` wraps the whole block) → `last_pass.errors["recheck"]` = class name, a log line, no `done` (due again next pass); `last_pass` and the ping still follow.
 
+## Refetch (`app/cli/refetch.py`, `ops/refetch.sh DAYS`)
+Before P6 rich posts (`rich_message`, empty `message`) were dropped by `normalize` while `collect` and the history load still moved `last_collected_id` past them; `recheck` skipped them too. `ops/refetch.sh DAYS` (run once by the author after the P6 deploy) lets the collector load them.
+
+- One transaction over `active` channels: the point `n` = the newest stored post (deleted included) with `date < now - DAYS`, none → the oldest stored post − 1, no posts → the channel is left alone. `last_collected_id = n` only when `n < last_collected_id`, by a direct `UPDATE` (`advance_collected` only moves forward). Any channel moved → `NOTIFY channel_changed` wakes the collector; its next pass pages up from `n` as in «Poll loop» (DAYS × the channel's flow, `batch_size` per request, pauses and FloodWait by `Tg`). No Telegram call in the CLI itself.
+- Already stored posts are upserted again by `(channel_id, msg_id)` (Hard rule 6): `text`, `media_kind`, `views`, `forwards` refreshed without `edited_at`; `dup_of`, `is_ad`, `edited_at`, `deleted_at` and memory unchanged. An edit older than `recheck_days` is overwritten unmarked (accepted).
+- `read_state` is not touched: refetched posts at or below a channel's `read_until_id` count as read (`search`, `channel_posts`, `get_posts` show them, `fetch_new` does not); the output says so (`read up to <id>` per channel). A channel with `last_collected_id` 0 (history load pending) is never moved.
+
 ## New and archived channels (`app/collector/joins.py`)
 `process(tg, pool, now=)` is the pass's joins hook (concept «Новый канал»); returns `{channel: error text}` for `last_pass.errors`.
 

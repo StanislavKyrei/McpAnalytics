@@ -36,6 +36,9 @@ Source: concept «Доступ, безопасность, развёртыван
 - No `down`, no `-v` anywhere. The body runs inside `main()`, so a `git pull` that changes the script does not affect the running copy.
 - `backups/` is in `.gitignore`.
 
+## Refetch (`ops/refetch.sh DAYS`)
+- Run once as `deploy` after the P6 deploy (rich posts are read from then on): `DAYS` = days since July 2026, when the skipped rich posts began. Wraps `docker compose exec -T mcp python -m app.cli.refetch DAYS`: `last_collected_id` of `active` channels moves back to before the window, one transaction, then `NOTIFY` wakes the collector; the next pass loads the window again (no duplicates). Read marks stay: posts at or below a channel's mark come back as read. Then wait for the pass and check `status`. Details: `collector.md` «Refetch», `app/cli/CLAUDE.md`.
+
 ## Backups (`ops/backup.sh`, `ops/pull-backup.sh`, `ops/restore.sh`)
 - `backup.sh`: host cron as `deploy`, e.g. `30 2 * * * /srv/tg-reader/ops/backup.sh >>"$HOME/backup.log" 2>&1` (the exact line goes to `docs/CHECKLIST.md`). `pg_dump -Fc` inside the `postgres` container → `backups/nightly-<UTC>.dump` (umask 077: dir 700, file 600, `.part` then rename); keeps the newest 7 `nightly-*`; pre-deploy dumps are counted separately. Postgres not running or `pg_dump` failing → exit 1.
 - `pull-backup.sh deploy@<server>` (or `TG_READER_SSH`): weekly from WSL on the PC. Newest `backups/*.dump` (nightly or pre-deploy) → `$TG_READER_BACKUP_DIR` (default `~/tg-reader-backups`, umask 077), downloaded via `ssh cat` as `.part`, sha256 compared with the server copy, then renamed. Warns if the newest dump is ≥ 48 h old (cron not running). Then sets `state.backup_pulled_at` (ISO 8601 UTC string) with `psql` in the `postgres` container over SSH; the only writer of this key. Local copies are never deleted.
