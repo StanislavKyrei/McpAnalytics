@@ -106,7 +106,7 @@
 
 ## Пункт 2. Догрузка пропущенных постов
 Результат: `ops/refetch.sh DAYS` отматывает `last_collected_id` активных каналов, и следующий проход догружает пропущенное. | Проверка пункта: `tests/test_cli_refetch.py` зелёный, `bash -n ops/refetch.sh`, полный pytest и ruff.
-- [ ] 2.1 `app/cli/refetch.py`
+- [x] 2.1 `app/cli/refetch.py`
   Файлы: `app/cli/refetch.py`, `tests/test_cli_refetch.py` | Что сделать: `rewind(conn, days, now) -> list[...]` (SQL по «Общим решениям»), `run(argv, url, out, now)`, `main` (`DATABASE_URL`, ошибка → только имя класса). Тесты:
   - канал с постами до окна → `max(msg_id)` до окна;
   - только в окне → `min − 1`;
@@ -117,7 +117,7 @@
   Образец: `app/cli/import_channels.py` `run` / `main` + `tests/test_import_channels.py` `test_main_prints_class_name_only` | Рецепт: нет
   Читать: `app/cli/CLAUDE.md`, `app/cli/import_channels.py`, `app/common/targets.py` `NOTIFY`, `tests/test_import_channels.py`, `tests/CLAUDE.md` (фикстуры `db`, `db_commit`)
   Готово, когда: файл теста и ruff зелёные | Документация: нет (п. 2.3)
-- [ ] 2.2 Отмотка + проход: сохранность меток и памяти
+- [x] 2.2 Отмотка + проход: сохранность меток и памяти
   Файлы: `tests/test_cli_refetch.py` | Что сделать: сквозной тест.
   - Подготовка: канал `active`, посты 1–5 сохранены, 3 у Telegram — rich (пропущен), `last_collected_id` = 5. У поста 2 `dup_of` и `is_ad`, `read_state.read_until_id` = 4, запись досье и прогноз с `post_id` поста 4.
   - `rewind` → `run_pass` через `FakeClient` (`tests/fakes.py`).
