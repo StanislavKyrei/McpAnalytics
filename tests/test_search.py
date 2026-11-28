@@ -5,8 +5,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from app.common.state import set_state
+from app.common.state import get_state, set_state
 from app.mcp.tools.search import render, search
+from tests.test_posts import long_rich_text
 
 pytestmark = pytest.mark.anyio
 
@@ -168,6 +169,18 @@ async def test_bad_args(db, args):
     await fill(db)
     out = await search(db, **args)
     assert out.startswith("ERROR bad_args: ") and "\n" not in out and "secretHash" not in out
+
+
+@pytest.mark.parametrize("word", ["молибден", "ванадий"])
+async def test_rich_post_table_cell_and_list_item(db, word):
+    """P6: words of a table cell and of a list item of a long rich post are found."""
+    await fill(db)
+    econ = await one(db, "SELECT id FROM channels WHERE username = %s", ("econ_x",))
+    await post(db, econ, 30, long_rich_text())
+    out = await render(db, NOW, word)
+    m, exact, _ = parse(out)
+    assert exact == ["econ_x/30"] and m[1] == "1"
+    assert len(out) <= await get_state(db, "page_chars")
 
 
 async def test_unknown_channel(db):

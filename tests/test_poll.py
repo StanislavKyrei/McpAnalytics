@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import anyio
 import pytest
 from telethon.errors import AuthKeyUnregisteredError, ChannelPrivateError
-from telethon.tl.types import MessageService
+from telethon.tl.types import MessageService, PageBlockTitle, TextPlain
 
 from app.collector import poll
 from app.collector.health import check
@@ -17,7 +17,7 @@ from app.collector.tg import Tg
 from app.common.config import Config
 from app.common.db import connect, make_pool
 from app.common.state import get_state, set_state
-from tests.fakes import FakeClient, FakeClock, message, tg_channel
+from tests.fakes import FakeClient, FakeClock, message, rich, tg_channel
 
 pytestmark = pytest.mark.anyio
 
@@ -113,6 +113,17 @@ async def test_pass_collects_oldest_first_in_batches(pool):
     assert await a_pass(client, pool, ping=pings, joins=no_joins) is True
     assert await collected(pool, ch) == (7, "active", None, 6)
     assert (await one(pool, "SELECT value FROM state WHERE key = 'last_pass'"))[0]["new_posts"] == 1
+
+
+async def test_pass_collects_rich_posts(pool):
+    ch = await channel(pool, "econ", 100)
+    longread = rich(PageBlockTitle(TextPlain("Title")), "body")
+    client = FakeClient({100: [*posts(100, [1]), message(100, 2, "", rich_message=longread)]})
+
+    assert await a_pass(client, pool, joins=no_joins) is True
+    assert await collected(pool, ch) == (2, "active", None, 2)
+    texts = "SELECT array_agg(text ORDER BY msg_id) FROM posts WHERE channel_id = %s"
+    assert await one(pool, texts, (ch,)) == (["post 1", "Title\nbody"],)
 
 
 async def test_resume_after_failure(pool):

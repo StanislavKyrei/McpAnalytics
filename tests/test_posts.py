@@ -6,12 +6,23 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from telethon.tl.types import (
+    PageBlockList,
+    PageBlockTable,
+    PageBlockTitle,
+    PageListItemText,
+    PageTableCell,
+    PageTableRow,
+    TextPlain,
+)
 
+from app.collector.normalize import rich_text
 from app.common.cursor import decode_cursor, encode_cursor
 from app.common.dates import show
 from app.common.db import connect
-from app.common.state import set_state
+from app.common.state import get_state, set_state
 from app.mcp.tools.posts import channel_posts, get_posts, render_channel
+from tests.fakes import rich
 
 pytestmark = pytest.mark.anyio
 
@@ -271,6 +282,64 @@ async def test_channel_posts_brief_by_default(db):
     text = out.splitlines()[3]
     assert text.startswith("> ") and text.endswith("[cut, 599]")
     assert len(text.removeprefix("> ").removesuffix(" [cut, 599]")) <= 300
+
+
+# rich posts (P6) ---------------------------------------------------------------------------
+
+RICH_TITLE = "Бюджет 2027: главное"
+
+
+def long_rich_text() -> str:
+    """A rich post as `rich_text` stores it (~20 000 chars): the title first, paragraphs, a list
+    (`ванадий`) and a table (`молибден`) far past any mode limit. Also `test_fetch_new`,
+    `test_search`."""
+    para = "Расходы на оборону растут быстрее доходов, дефицит покроют займами. " * 7
+    paras = [f"Абзац {k}. {para}" for k in range(1, 41)]
+    items = ["Нефть дешевеет", "Ванадий подорожал вдвое", "Рубль слабеет"]
+    cells = [("Металл", "Экспорт"), ("Молибден", "12 тыс. т"), ("Никель", "8 тыс. т")]
+    rows = [PageTableRow([PageTableCell(text=TextPlain(c)) for c in row]) for row in cells]
+    text = rich_text(
+        rich(
+            PageBlockTitle(TextPlain(RICH_TITLE)),
+            *paras[:20],
+            PageBlockList([PageListItemText(TextPlain(t)) for t in items]),
+            *paras[20:],
+            PageBlockTable(TextPlain("Экспорт металлов"), rows),
+        )
+    )
+    assert text.startswith(RICH_TITLE + "\n") and 19_000 < len(text) < 21_000
+    assert "\n• Ванадий подорожал вдвое\n" in text and "\nМолибден | 12 тыс. т\n" in text
+    return text
+
+
+def post_lines(out: str) -> str:
+    """The text of the only post in `out`, unquoted."""
+    return "\n".join(line[2:] for line in out.split("\n") if line.startswith(">"))
+
+
+async def test_get_posts_rich_in_full(db):
+    cid = await channel(db, "econ_x")
+    text = long_rich_text()
+    await post(db, cid, 1, text)
+    out = await get_posts(db, ["econ_x/1"])
+    assert len(out) <= await get_state(db, "page_chars") and "[cut, " not in out
+    assert out.split("\n")[1] == f"> {RICH_TITLE}" and post_lines(out) == text
+
+
+@pytest.mark.parametrize("mode", ["full", "brief", "headlines"])
+async def test_channel_posts_rich_cut_by_mode(db, mode):
+    cid = await channel(db, "econ_x")
+    text = long_rich_text()
+    await post(db, cid, 1, text)
+    out = await render_channel(db, NOW, "econ_x", mode=mode)
+    assert len(out) <= await get_state(db, "page_chars")
+    fields, refs = parse(out)
+    assert (refs, fields["left"]) == (["econ_x/1"], 0)
+    shown = post_lines(out)
+    tail = f" [cut, {len(text)}]"
+    limit = (await get_state(db, "mode_chars"))[mode]
+    assert shown.startswith(RICH_TITLE) and shown.endswith(tail)
+    assert len(shown.removesuffix(tail)) <= limit and text.startswith(shown.removesuffix(tail))
 
 
 @pytest.mark.parametrize(

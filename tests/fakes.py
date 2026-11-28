@@ -12,9 +12,21 @@ from telethon.tl.types import (
     ChatPhotoEmpty,
     Message,
     MessageEmpty,
+    PageBlockParagraph,
     PeerChannel,
+    RichMessage,
+    TextPlain,
     User,
 )
+
+
+def rich(*blocks: Any, photos: Any = (), documents: Any = ()) -> RichMessage:
+    """A `RichMessage` for `message(..., rich_message=...)`; a `str` block is a paragraph."""
+    return RichMessage(
+        [PageBlockParagraph(TextPlain(b)) if isinstance(b, str) else b for b in blocks],
+        list(photos),
+        list(documents),
+    )
 
 
 def message(channel_id: int, msg_id: int, text: str = "", **kw: Any) -> Message:
