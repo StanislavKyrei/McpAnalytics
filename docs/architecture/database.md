@@ -15,6 +15,7 @@ Source: concept «База данных». On a mismatch the code (`db/migration
 | `003_memory.sql` | unique indexes against memory duplicates: `dossier_ref_uq` on `dossier (COALESCE(channel_id, 0), topic_id, post_id, kind) WHERE post_id IS NOT NULL`, `forecasts_post_statement_uq` on `forecasts (post_id, statement)` |
 | `004_subscription.sql` | `channels.member boolean NOT NULL DEFAULT false` (the account is in the channel), `channels.history_days int` `CHECK 1–365` (per-channel history depth, NULL = `state.history_days`); sets `member = true` for `active` and `paused` rows |
 | `005_review_fixes.sql` | integrity held by the schema (N26, A17): `posts_channel_post_uq` `UNIQUE (channel_id, id)` (target of the memory foreign keys), `posts_dup_of_check` `CHECK (dup_of <> id)`, `posts_dup_idx` on `dup_of` where set (A6); generated `posts.norm` + trigram GIN `posts_norm_trgm_idx` (A5); `dossier_post_channel_fk`, `forecasts_post_channel_fk` `FOREIGN KEY (channel_id, post_id) REFERENCES posts (channel_id, id)`; `forecasts_closed_check` `CHECK ((status = 'open') = (closed_at IS NULL))`; unique `dossier_note_uq` on `dossier (topic_id, text) WHERE kind = 'note'`; unique `channels_invite_uq` on `invite` where set; drops `cards_text_check`, `cards_head_check` (A15); trigger `read_state_forward_trg` (`BEFORE UPDATE`, `read_state_forward()`) |
+| `006_dossier_text_dedup.sql` | drops `dossier_ref_uq`; unique `dossier_ref_text_uq` on `dossier (COALESCE(channel_id, 0), topic_id, post_id, md5(text)) WHERE post_id IS NOT NULL` (no `kind`: rows with different texts may cite one post in a topic) |
 
 ## Tables
 - `channels` — one row per source. `status` ∈ `new, joining, active, paused, archived, error` (`CHECK`); `username` unique case-insensitively (`channels_username_uq` on `lower(username)`, NULLs allowed); `tg_id` unique. `invite` is a secret: never returned by MCP, never logged. `last_collected_id` only grows. `invite` is unique where set (`channels_invite_uq`, 005). `joined_at` is set only on a real join (002). `old_usernames` holds replaced usernames, each once, a case-only change is not a rename (002); filled at identification (`Joiner._save`) and by the channels check once per `recheck_hours` (`recheck.check_channels`, `active`/`paused` only), so a rename shows up within `recheck_hours`. `member` = the account is in the channel, default `false`; `history_days` = history depth of this channel, NULL = `state.history_days`, `CHECK (history_days BETWEEN 1 AND 365)` (004). `last_polled_at` = the last successful collect of an `active` channel (`poll.py` `POLLED`); on a `new`/`joining` row it is the time of the last answered invite check (`joins.py` `CHECKED`): a row with «заявка подана, ждём одобрения» is checked again only `recheck_hours` later (N24); other statuses do not use it.
@@ -40,7 +41,7 @@ Each function takes a connection; the caller owns the transaction.
   - `covers_until` is set exactly for `summary`;
   - `note` (the reader's own words) only in `_global`.
   Foreign key `dossier_post_channel_fk` (005): `(channel_id, post_id)` → `posts (channel_id, id)`, so a channel row references a post of that channel; `_global` rows (`channel_id` NULL) take any post.
-  Index `(COALESCE(channel_id, 0), topic_id, date)`; unique `dossier_ref_uq` (003) on `(COALESCE(channel_id, 0), topic_id, post_id, kind)` where `post_id` is set: a repeated entry (channel + topic + ref + kind) is no duplicate; unique `dossier_note_uq` (005) on `(topic_id, text)` of notes: a note text is stored once per topic. Reading rules and sizes: `memory.md`.
+  Index `(COALESCE(channel_id, 0), topic_id, date)`; unique `dossier_ref_text_uq` (006, replaced `dossier_ref_uq` of 003) on `(COALESCE(channel_id, 0), topic_id, post_id, md5(text))` where `post_id` is set: rows with different texts may cite one post in a topic, a repeated text (channel + topic + ref + text, any `kind`: an `entry` and a `shift` with the same text too) raises `UniqueViolation`; md5 keeps long texts within the btree key size; unique `dossier_note_uq` (005) on `(topic_id, text)` of notes: a note text is stored once per topic. Reading rules and sizes: `memory.md`.
 - `forecasts (channel_id, post_id NOT NULL, made_at, deadline, deadline_estimated, statement ≤ 400, status, outcome_note, outcome_url, closed_at)`; `status` ∈ `open, hit, miss, unclear`; partial index on `deadline` for open ones; unique `forecasts_post_statement_uq` (003) on `(post_id, statement)`; `forecasts_post_channel_fk` (005): the post is of the forecast's channel; `forecasts_closed_check` (005): `open` ⇔ `closed_at` NULL (`remember` outcome sets both).
 
 ### Service
@@ -76,19 +77,21 @@ Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code 
 | `mode_chars` | `{full: 1200, brief: 300, headlines: 120}` | post text cut per mode | r `fetch_new`, `posts`, `status` |
 | `part_chars` | 90000 | budget of one unread part (chars) | r `status` |
 | `parts_max` | 3 | default max number of unread parts (`status` `max_parts`) | r `status` |
-| `card_max` | 3500 | card length, else `too_long`; the only limit (no DB `CHECK`) | r `memory_rewrite` |
+| `card_max` | 4500 | card length, else `too_long`; the only limit (no DB `CHECK`) | r `memory_rewrite` |
 | `head_max` | 800 | card head length, else `too_long`; the only limit (no DB `CHECK`) | r `memory_rewrite` |
 | `topic_soft` | 4500 | topic size that asks for compaction | r `remember`, `memory_read`, `status`, `app/cli/memory.py` |
 | `topic_max` | 6000 | topic limit: `remember` → `topic_full`, `memory_rewrite` kind=topic → `too_long` | r `remember`, `memory_rewrite` |
-| `dossier_channel_max` | 40000 | channel dossier limit | r `remember`, `memory_read`, `status`, `app/cli/memory.py` |
+| `dossier_channel_max` | 100000 | channel dossier limit | r `remember`, `memory_read`, `status`, `app/cli/memory.py` |
 | `topic_similar` | 0.6 | trigram similarity of a new topic's `norm` to an existing one → `similar_topic`; close titles of an unknown topic in `memory_read` | r `remember`, `memory_read` |
 | `entry_max` | 400 | max text of an entry / shift / note, else `too_long` | r `remember` |
-| `dossier_warn` | 36000 | channel dossier size above which `remember` adds `dossier_near_limit` | r `remember` |
+| `ref_entries_max` | 2 | max dossier rows citing one post in one channel topic (any `kind`), else `ref_limit` | r `remember` |
+| `dossier_warn` | 90000 | channel dossier size above which `remember` adds `dossier_near_limit` | r `remember` |
 | `forecast_min` | 5 | fewer closed (hit/miss) forecasts → «hit N of M» marked as too little data | r `app/mcp/memory_common.py` `forecast_scores` |
 | `timezone` | `Asia/Tbilisi` | display timezone | r `app/common/dates.py` `local_tz` |
 | `last_pass` | — | last pass `{at: ISO 8601 UTC, new_posts, errors: {channel: text}}`; a failed pass (connect or session probe) `{at, new_posts: 0, errors: {}, fatal: <ClassName>}`, plus `net: true` if Telegram was unreachable (`OSError`, `TimeoutError`) | w `store.py` `write_last_pass`; r `health.py`, `status` |
 | `last_recheck_at` | — | ISO 8601 UTC start of the last finished recheck; due again after `recheck_hours` | r/w `recheck.py` |
 | `pass_stale_min` | 60 | `last_pass` older than this (minutes) → unhealthy | r `health.py`, `status` |
+| `gap_days` | 7 | window (days of post `date`) of the `status` line `gaps`: missing message ids per channel | r `status` |
 | `backup_pulled_at` | — | ISO 8601 UTC of the last backup pull to the PC | w `ops/pull-backup.sh` (`psql` over SSH); r `status` |
 | `guide` | — | rules text (JSON string) overriding `app/mcp/guide.md` when set and not empty | r `guide`; r/w/delete `app/cli/guide.py` (`ops/guide.sh`) |
 

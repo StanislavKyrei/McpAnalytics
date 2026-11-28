@@ -164,8 +164,10 @@ async def test_topic_merge(db):
     dup, key = await topic(db, "Ключевая ставка"), await topic(db, "Ставка ЦБ")
     e1, e2, r1 = await post(db, econ, 1), await post(db, econ, 2), await post(db, rates, 1)
     day = date(2026, 11, 1)
-    # econ_x: both topics have rows; the same ref is in both as an entry.
-    await say(db, econ, dup, "entry", day, "repeat in dup", e1)
+    # econ_x: both topics have rows on one ref: the same text (another kind) is a repeat,
+    # another text moves (3 rows on e1 then: `ref_entries_max` holds only in `remember`).
+    await say(db, econ, dup, "shift", day, "kept in key", e1)
+    await say(db, econ, dup, "entry", day, "new point in dup", e1)
     await say(db, econ, dup, "shift", day, "shift in dup", e1)
     await say(db, econ, key, "entry", day, "kept in key", e1)
     await say(db, econ, key, "entry", day, "second in key", e2)
@@ -177,7 +179,7 @@ async def test_topic_merge(db):
     await say(db, None, key, "note", day, "global note")
 
     assert await topic_merge(db, " ключевая  ставка ", "Ставка-ЦБ") == [
-        "merged Ключевая ставка into Ставка ЦБ · 3 rows moved · 1 repeated rows dropped",
+        "merged Ключевая ставка into Ставка ЦБ · 4 rows moved · 1 repeated rows dropped",
         "summaries revoked in: econ_x. Summarize Ставка ЦБ there again with memory_rewrite",
     ]
     assert await one(db, "SELECT count(*) FROM topics WHERE id = %s", (dup,)) == 0
@@ -185,6 +187,16 @@ async def test_topic_merge(db):
     econ_out = await render(db, ["econ_x"], card="none", topics=["Ставка ЦБ"])
     assert "key summary" not in econ_out
     assert "kept in key" in econ_out and "second in key" in econ_out and "shift in dup" in econ_out
+    assert "new point in dup" in econ_out
+    on_e1 = await db.execute(
+        "SELECT kind, text FROM dossier WHERE topic_id = %s AND post_id = %s ORDER BY text",
+        (key, e1),
+    )
+    assert await on_e1.fetchall() == [
+        ("entry", "kept in key"),
+        ("entry", "new point in dup"),
+        ("shift", "shift in dup"),
+    ]
     rates_out = await render(db, ["rates_y"], card="none", topics=["Ставка ЦБ"])
     assert f"summary #{kept} (to 2026-11-01): rates summary" in rates_out
 

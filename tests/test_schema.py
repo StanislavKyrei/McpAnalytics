@@ -6,6 +6,7 @@ from pathlib import Path
 import psycopg
 import pytest
 
+from app.common.errors import CODES
 from app.common.state import DEFAULTS, PAGE_MIN, get_state, set_state
 from app.mcp.tools.channels import channels
 from app.mcp.tools.fetch_new import fetch_new
@@ -154,13 +155,13 @@ async def test_cards_checks_unique_and_history(db):
 
 async def test_dossier_checks(db):
     ch = await channel(db)
-    p = await post(db, ch)
+    p, p2 = await post(db, ch), await post(db, ch, 2)
     t = await topic(db)
     # A channel entry or shift must reference a post; _global may not.
     await fails(db, psycopg.errors.CheckViolation, DOSSIER, (ch, t, "entry", None, None))
     await fails(db, psycopg.errors.CheckViolation, DOSSIER, (ch, t, "shift", None, None))
     await db.execute(DOSSIER, (ch, t, "entry", p, None))
-    await db.execute(DOSSIER, (ch, t, "shift", p, None))
+    await db.execute(DOSSIER, (ch, t, "shift", p2, None))
     await db.execute(DOSSIER, (None, t, "entry", None, None))
     # note: _global only.
     await fails(db, psycopg.errors.CheckViolation, DOSSIER, (ch, t, "note", p, None))
@@ -171,6 +172,29 @@ async def test_dossier_checks(db):
     await db.execute(DOSSIER, (ch, t, "summary", None, "2026-11-01"))
     await fails(db, psycopg.errors.CheckViolation, DOSSIER, (None, t, "other", None, None))
     assert await one(db, "SELECT count(*) FROM dossier") == (5,)
+
+
+async def test_dossier_ref_unique_with_text(db):
+    """006 (`dossier_ref_text_uq`): one post in a topic takes rows with different texts only."""
+    ch = await channel(db)
+    p = await post(db, ch)
+    t, t2 = await topic(db, "rate"), await topic(db, "oil")
+    row = (
+        "INSERT INTO dossier (channel_id, topic_id, kind, date, text, post_id)"
+        " VALUES (%s, %s, %s, current_date, %s, %s)"
+    )
+    await db.execute(row, (ch, t, "entry", "a", p))
+    await db.execute(row, (ch, t, "entry", "b", p))
+    await fails(db, psycopg.errors.UniqueViolation, row, (ch, t, "entry", "a", p))
+    # The key has no kind: a shift with the text of an entry is a repeat too.
+    await fails(db, psycopg.errors.UniqueViolation, row, (ch, t, "shift", "a", p))
+    await db.execute(row, (ch, t, "shift", "c", p))
+    await db.execute(row, (ch, t2, "entry", "a", p))  # another topic
+    await db.execute(row, (None, t, "entry", "a", p))  # _global = channel key 0
+    await fails(db, psycopg.errors.UniqueViolation, row, (None, t, "shift", "a", p))
+    # A long text is keyed by md5, so it fits the btree key.
+    await db.execute(row, (ch, t, "entry", "x" * 10000, p))
+    assert await one(db, "SELECT count(*) FROM dossier") == (6,)
 
 
 async def test_topics_and_forecasts_checks(db):
@@ -341,3 +365,11 @@ def test_defaults_cover_concept_keys():
     text = CONCEPT.read_text(encoding="utf-8")
     line = next(s for s in text.splitlines() if s.startswith("**Ключи `state`"))
     assert set(re.findall(r"`(\w+)`", line)) - {"state"} == set(DEFAULTS)
+
+
+def test_codes_match_concept():
+    """`CODES` = the concept list «Общие правила» → «Ошибки» (remarks in brackets skipped)."""
+    text = CONCEPT.read_text(encoding="utf-8")
+    line = next(s for s in text.splitlines() if s.startswith("- **Ошибки**"))
+    listed = re.sub(r"\([^)]*\)", "", line.split("Коды:", 1)[1])
+    assert set(re.findall(r"`(\w+)`", listed)) == CODES

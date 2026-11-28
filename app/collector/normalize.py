@@ -2,7 +2,8 @@
 
 Service messages, empty slots and posts with neither text nor media give `None` (not stored);
 a blank `Message` is logged with its field names (never texts). Rich posts (`rich_message`)
-give the plain text of their blocks. Media itself is never stored, only its kind.
+give the plain text of their blocks, a media block as a `[photo]`-style label line. Media itself
+is never stored, only its kind.
 """
 
 import logging
@@ -115,7 +116,8 @@ LINE_BLOCKS = {
         " Kicker Paragraph Footer Preformatted Thinking"
     ).split()
 }
-# blocks shown by their `PageCaption` only
+# blocks shown as a `[<kind>]` label line (kind = type name without `PageBlock`, lowercased),
+# then their `PageCaption`
 MEDIA_BLOCKS = {f"PageBlock{n}" for n in "Photo Video Audio Document Embed Map".split()}
 SKIP_BLOCKS = {"PageBlockAnchor", "PageBlockButtonRow", "PageBlockUnsupported"}
 # fields the generic walk reads in unknown types (never `html`, `url`)
@@ -123,7 +125,11 @@ WALK_FIELDS = "text title caption credit author source alt items blocks rows cel
 
 
 def rich_text(rich: Any) -> str:
-    """Plain text of a `RichMessage`: a line per block, no markup; '' for `None` or no text."""
+    """Plain text of a `RichMessage`: a line per block, no markup; '' for `None` or no text.
+
+    A media block (`MEDIA_BLOCKS`) gives a label line `[photo]`, `[video]`, `[audio]`,
+    `[document]`, `[embed]` or `[map]`, then its caption and credit lines.
+    """
     if rich is None:
         return ""
     out: list[str] = []
@@ -171,7 +177,7 @@ def _block(b: dict) -> list[str]:
     if t in LINE_BLOCKS:
         return _one(_text(b.get("text")))
     if t in MEDIA_BLOCKS:
-        return _caption(b.get("caption"))
+        return [f"[{t.removeprefix('PageBlock').lower()}]"] + _caption(b.get("caption"))
     if t in SKIP_BLOCKS:
         return []
     match t:

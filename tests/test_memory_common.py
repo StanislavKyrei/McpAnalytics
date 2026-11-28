@@ -80,14 +80,16 @@ async def test_dossier_unique_ref(db):
     p = await post(db, ch)
     t, t2 = await topic(db), await topic(db, "Бюджет")
     await row(db, ch, t, "entry", "2026-11-01", "a", p)
-    await fails(db, psycopg.errors.UniqueViolation, row(db, ch, t, "entry", "2026-11-02", "b", p))
-    # Another kind or topic with the same ref is a different row.
-    await row(db, ch, t, "shift", "2026-11-01", "a", p)
+    await fails(db, psycopg.errors.UniqueViolation, row(db, ch, t, "entry", "2026-11-02", "a", p))
+    # 006 `dossier_ref_text_uq`: another text with the same ref is a different row, another kind
+    # with the same text is not; another topic is.
+    await row(db, ch, t, "entry", "2026-11-01", "b", p)
+    await fails(db, psycopg.errors.UniqueViolation, row(db, ch, t, "shift", "2026-11-01", "a", p))
     await row(db, ch, t2, "entry", "2026-11-01", "a", p)
     # `_global` (NULL channel) is unique too; a note by topic and text (005 `dossier_note_uq`);
     # summaries are not limited.
     await row(db, None, t, "entry", "2026-11-01", "a", p)
-    await fails(db, psycopg.errors.UniqueViolation, row(db, None, t, "entry", "2026-11-01", "b", p))
+    await fails(db, psycopg.errors.UniqueViolation, row(db, None, t, "entry", "2026-11-02", "a", p))
     await row(db, None, t, "note", "2026-11-01", "n")
     await fails(db, psycopg.errors.UniqueViolation, row(db, None, t, "note", "2026-11-02", "n"))
     await row(db, None, t, "note", "2026-11-01", "n2")

@@ -14,7 +14,7 @@ from app.mcp.tools.fetch_new import CAPTION, FRESH, LINKS
 from app.mcp.tools.mark_read import ADVANCE
 from app.mcp.tools.posts import ALSO
 from app.mcp.tools.search import FRESH_DAYS, FUZZY_BELOW, HEADLINE, SEARCH
-from app.mcp.tools.status import READER, UNREAD
+from app.mcp.tools.status import GAPS, READER, UNREAD
 
 pytestmark = pytest.mark.anyio
 
@@ -121,6 +121,7 @@ async def test_heavy_queries_skip_seq_scan_on_posts(db):
         "status.UNREAD": await plan(
             db, UNREAD, {"reader": READER, "only": None} | DEFAULTS["mode_chars"]
         ),
+        "status.GAPS": await plan(db, GAPS, (NOW - timedelta(days=DEFAULTS["gap_days"]),)),
         "fetch_new.FRESH": await plan(db, FRESH, marks),
         "fetch_new.FRESH group": await plan(db, FRESH, marks | {"only": group}),
         "fetch_new.LINKS": await plan(

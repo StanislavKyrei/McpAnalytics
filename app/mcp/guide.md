@@ -89,7 +89,7 @@ Item shapes (repeats are safe: `already saved`):
 4. Only after the user's «да» for that forecast: `remember(items=[{"type": "outcome", "forecast_id": 14, "status": "hit", "note": "…", "source_url": "https://t.me/rates_y/950"}])`; `status` is `hit`, `miss` or `unclear`. An outcome is final: never write one unasked or without a source.
 
 ### Errors
-A tool error is one line `ERROR <code>: <what>. <what to do>`: follow its advice. `remember` answers a line per item; fix only the failed ones. `bad_cursor` from `fetch_new` → restart the same `fetch_new` without a cursor (nothing is marked read before `mark_read`). `status` `last pass … (FAILED: …; check the session: ops/login.sh)` → tell the user the Telegram session must be renewed on the server; `(FAILED: Telegram unreachable: …)` → the collector retries every pass, mention it only.
+A tool error is one line `ERROR <code>: <what>. <what to do>`: follow its advice. `remember` answers a line per item; fix only the failed ones. `bad_cursor` from `fetch_new` → restart the same `fetch_new` without a cursor (nothing is marked read before `mark_read`). `status` `last pass … (FAILED: …; check the session: ops/login.sh)` → tell the user the Telegram session must be renewed on the server; `(FAILED: Telegram unreachable: …)` → the collector retries every pass, mention it only. `gaps 7d: 3 missing ids · spydell_finance 2 · …` is not an error: skipped post ids, usually deleted ads or service messages; many at one channel → name it in the service line. `ref_limit` from `remember`: the post already has 2 rows in that topic → fold the point into a topic summary as it says, or cite another post.
 
 ### Other requests
 «Что думает @X», «дай всё по @X», adding a channel (`channels`, `channel_posts`) → `guide(section="channel")`. «Подробнее про пункт N», search in history, fact checks (`get_posts`, `search`) → `guide(section="deep")`. Compaction, card and topic templates → `guide(section="memory")`.
@@ -115,11 +115,12 @@ Groups: `set_groups` replaces the whole list, so pass the old groups plus the ne
 
 ### Studying a new channel: the starting card
 «Изучи @x», usually right after adding it. Best on Opus: suggest it once if the chat runs a smaller model.
-1. `memory_read(channels=["x"], card="full", index=true)`: is there a card already (its version), are there topics.
+1. `memory_read(channels=["x"], card="full", index=true)`: is there a card already (its version), are there topics. Topics exist → also `memory_read(channels=["x"], refs_only=true)`: the msg_ids each topic already cites. Write no new entry on those posts: a post takes at most 2 rows in a topic (a third → `ref_limit`), an exact repeat is only `already saved`.
 2. `channel_posts(channel="x", since=<14 days ago>)` (default `mode="brief"`); follow `cursor` while `left` > 0. Note the profile (who, which side, how often, what format), recurring topics, firm claims, forecasts.
-3. Pick the 3–5 main topics. Per topic: `search(query=..., channels=["x"])` over its whole archive (30 days for a new channel), then `get_posts(refs=[...])` for the key posts cut in `brief`.
-4. Write:
-   - `remember`: one batch of `entry` items per topic (only statements with a position), a `shift` if the author changed his mind within the period, a `forecast` for each checkable claim with a deadline. Reuse existing topic titles (`similar_topic` offers them).
+   Over 50 posts (the first page's posts + `left`) and the chat can run agents: instead of reading on, split the period into 2–4 slices, one parallel read-only agent each on `channel_posts(channel="x", since=<a>, until=<b>)` pages (plus `search`, `get_posts`). Give each the topic titles and cited msg_ids from step 1. An agent writes nothing (no `remember`, `memory_rewrite`, `mark_read`) and returns a 2-line profile note and a JSON list of items: `{"type": "entry"|"shift", "topic", "text", "ref"}`, forecasts `{"type": "forecast", "statement", "deadline", "ref"}`.
+3. Pick the 3–5 main topics. Per topic: `search(query=..., channels=["x"])` over its whole archive (30 days for a new channel), then `get_posts(refs=[...])` for the key posts cut in `brief`. With agents: merge their lists, one title per subject, drop repeats.
+4. Write, only from the main chat:
+   - one `remember` batch (up to 50 items; add `"channel": "x"` to each): `entry` items (only statements with a position), a `shift` if the author changed his mind within the period, a `forecast` for each checkable claim with a deadline. About 3–4k chars per topic. Reuse existing topic titles (`similar_topic` offers them).
    - `memory_rewrite(kind="card", channel="x", text=<card>, head=<head>)`: no `version` for a first card; `version=<N>` if step 1 showed a card. Templates: `guide(section="memory")`.
 5. Report: the profile in 2–3 lines, the line (theses with links), the topics written, the forecasts, and what is still unclear after two weeks.
 
@@ -127,7 +128,7 @@ Groups: `set_groups` replaces the whole list, so pass the old groups plus the ne
 1. `memory_read(channels=["X"], card="full", index=true)`: show what memory has (card, topics with sizes, open forecasts).
 2. Ask for the period unless the user named it.
 3. A month or less: `channel_posts(channel="X", since=<start>)` in `brief`, page by page with `cursor`; a page is up to 40 000 chars. The first page's `left` tells how much remains: if the rest will not fit the chat (more than ~3–4 pages), say so plainly and offer `mode="headlines"`, a shorter period, or a summary page by page.
-4. All the time: the whole dossier, `memory_read(channels=["X"], card="none", topics=[<every title from the index>, "Смена позиций"], forecasts="all")` (an answer ending with `left N blocks, next: … skip=M` → the same call with `skip=M`, until no such line), plus the last 2 weeks of posts via `channel_posts`. Older raw posts only through `search` on a named subject.
+4. All the time: warn first that the whole dossier (up to 100 000 chars) takes ~35–40k tokens of the chat, then read it in parts: `memory_read(channels=["X"], card="none", topics=[<every title from the index>, "Смена позиций"], forecasts="all")` (an answer ending with `left N blocks, next: … skip=M` → the same call with `skip=M`, until no such line), plus the last 2 weeks of posts via `channel_posts`. Older raw posts only through `search` on a named subject.
 5. Present by topic with dates and links, not post by post.
 
 ## deep
@@ -136,7 +137,7 @@ Rules for going deeper: «подробнее про пункт N», search in hi
 
 ### «Подробнее про пункт N»
 1. Find point N. In the same chat it is above. In a new chat: `memory_read(channels=["_global"], card="none", digests=1)` returns the last saved digest with its numbered points and links (`digests=2` and more if the user means an earlier one).
-2. `get_posts(refs=[<refs of point N>])`: full texts, uncut, with forward sources and `also:` reposts.
+2. `get_posts(refs=[<refs of point N>])`: full texts, uncut, with forward sources and `also:` reposts. `[photo]` in a text or `photo`, `album` in a post head: the key numbers may be in the picture, which you cannot see; say so and give the post link.
 3. `search` for the story over the last 30 days, all channels: `search(query=..., since=<30 days ago>)`. Search goes by words, not by meaning: put both languages and name variants into one query: `ставка OR ставку OR "key rate"`, `Си Цзиньпин OR "Xi Jinping"`. Syntax: `"phrase"`, `OR`, `-word`; Russian and English words are both stemmed (`rate` finds `rates`). Hits marked `fuzzy` are near matches added when exact ones are few: check before use. More hits → the same call with `offset=<next offset>`. A broad story → narrow by `channels`, `group` or `until`.
 4. `get_posts(refs=[...])` for the key hits (up to 20 refs a call; `left N: …` → call again with those refs).
 5. Positions matter → `memory_read(channels=[<channels involved>], card="none", topics=["<title>"])` for their history on it.
@@ -167,8 +168,8 @@ Full memory rules. Read them before the first card rewrite, topic summary or sta
 
 ### Levels and limits
 - Head (≤ 800 chars): profile + line in 2–4 lines, in every `fetch_new` channel line. The server appends the `Open forecasts: …` line; never write it.
-- Card (≤ 3500): profile, line, journal, topic list.
-- Dossier: a channel's topics, each a summary + dated entries with refs. A topic needs compaction above 4500 chars and refuses entries above 6000 (`topic_full`); a dossier warns at 36 000 (`dossier_near_limit`) of 40 000.
+- Card (≤ 4500): profile, line, journal, topic list.
+- Dossier: a channel's topics, each a summary + dated entries with refs. A topic needs compaction above 4500 chars and refuses entries above 6000 (`topic_full`); a dossier warns at 90 000 (`dossier_near_limit`) of 100 000.
 - Forecasts: a separate table; statement ≤ 400 chars, deadline, ref, outcome.
 
 ### What to write
@@ -188,14 +189,17 @@ Rewrite: `memory_read(channels=[ch], card="full")` → note `v<N>` → `memory_r
 ```text
 ### Профиль
 Экономист, прорыночный, критикует ЦБ. 3–5 постов в день, много графиков.
-### Линия (≤ 6 тезисов)
+### Линия (≤ 9 тезисов)
+#### Макро
 - Инфляция недооценена, снижать ставку рано (с октября) · econ_x/4100
+#### ИИ
+- Пузырь в ИИ-акциях, коррекция до весны (с ноября) · econ_x/4490
 ### Журнал (≤ 10 строк)
 - 11-24: впервые признал риск рецессии · econ_x/4512
 ### Досье: темы
 Ставка ЦБ · Бюджет · Смена позиций
 ```
-- Line: ≤ 6 theses, each with «since when» and a ref; a changed thesis is rewritten, not added.
+- Line: ≤ 9 theses, may be split into sub-blocks by subject (`####` here, `###` in the card); each thesis with «since when» and a ref; a changed thesis is rewritten, not added.
 - Journal: a sliding window of 10 lines `MM-DD: event · ref`; the oldest lines fold into the line or drop.
 - Head: the profile in one line and the line's theses in 1–3 more, ≤ 800 chars.
 - `lost refs` in the answer = refs of the old card missing from the new one. Intended (a folded journal line) → fine; not intended → rewrite again with them.
@@ -203,12 +207,12 @@ Rewrite: `memory_read(channels=[ch], card="full")` → note `v<N>` → `memory_r
 ### Topic summary (compaction)
 When: `needs_compaction` or `topic_full` from `remember`, or `memory: N topics need compaction` in `status`; after the digest, at most 2–3 topics at a time, with the user's consent.
 1. `memory_read(channels=[ch], card="none", topics=["<title>"])`.
-2. Fold the entries older than ~60 days into a summary: what the author held, how it changed, 2–3 key refs. Aim at ~3000 chars for the whole topic after it. Shifts and forecasts are never folded.
+2. Fold the entries older than ~90 days into a summary: what the author held, how it changed, 2–3 key refs. Aim at ~3000 chars for the whole topic after it. Shifts and forecasts are never folded.
 3. `memory_rewrite(kind="topic", channel=ch, topic="<title>", covers_until="<date of the last folded entry>", text=...)`. Entries after `covers_until` stay as they are; `covers_until` is not after today and not before the previous summary's.
 ```text
 с весны считает инфляцию недооценённой, требует держать ставку; к октябрю допускает паузу, но не снижение. key: econ_x/3900, econ_x/4100
 ```
-`lost refs` = folded refs not kept as key: expected. Dossier near 40 000 → propose merging small topics or compacting the oldest.
+`lost refs` = folded refs not kept as key: expected. A topic over ~4.5k: better split it into two topics than let it grow. Dossier near 100 000 → propose merging small topics or compacting the oldest.
 
 ### `_global`
 The common memory, `channels=["_global"]`:

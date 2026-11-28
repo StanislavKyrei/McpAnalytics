@@ -250,9 +250,16 @@ def test_rich_text_table_media_quotes():
         )
     )
     assert text == (
-        "Results\na | 1\nb |\na | 1\nCap\nReuters\np1\nv2\nAll\nClip\n"
-        "Quote\n— Author\nPull\nMore\nhidden\nE=mc^2"
+        "Results\na | 1\nb |\na | 1\n[photo]\nCap\nReuters\n[photo]\n[photo]\np1\n[video]\nv2\n"
+        "All\n[embed]\nClip\nQuote\n— Author\nPull\nMore\nhidden\nE=mc^2"
     )
+
+
+def test_rich_text_media_labels():
+    collage = PageBlockCollage([PageBlockPhoto(1, cap()), PageBlockPhoto(2, cap("b"))], cap("Both"))
+    blocks = [p("Text"), PageBlockPhoto(3, cap("Cap")), PageBlockPhoto(4, cap()), collage]
+    assert rich_text(rich(*blocks)) == "Text\n[photo]\nCap\n[photo]\n[photo]\n[photo]\nb\nBoth"
+    assert rich_text(rich(PageBlockVideo(5, cap("Clip")))) == "[video]\nClip"
 
 
 def test_rich_text_dividers_and_blanks():
@@ -295,11 +302,14 @@ def test_rich_post_media_without_caption():
     document = normalize(
         message(5, 13, "", rich_message=RichMessage(blocks, [], [DocumentEmpty(2)]))
     )
-    assert (document.text, document.media_kind) == ("", "document")
+    assert (document.text, document.media_kind) == ("[photo]", "document")
     both = RichMessage([], [PhotoEmpty(1)], [DocumentEmpty(2)])
     assert normalize(message(5, 14, "", rich_message=both)).media_kind == "photo"
     video = MessageMediaDocument(video=True)
     assert normalize(message(5, 15, "", media=video, rich_message=both)).media_kind == "video"
+    only_photo = RichMessage([PageBlockPhoto(1, cap())], [PhotoEmpty(1)], [])
+    post = normalize(message(5, 18, "", rich_message=only_photo))
+    assert (post.text, post.media_kind) == ("[photo]", "photo")
 
 
 def test_rich_post_empty_falls_back_to_message():

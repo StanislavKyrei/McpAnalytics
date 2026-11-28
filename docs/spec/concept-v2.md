@@ -16,7 +16,7 @@ Nov 24, 2026 · @Stanislav
 | Сбор | Тот же аккаунт, вход заново, сбои чинятся вручную (C1–C3). Вступать во все каналы постепенно, не больше 10 в сутки (B4, C4; в P3 — очередь, 1 за проход и 15 в сутки, `join_per_pass`/`join_per_day`). Опрос раз в 20 минут (B7), история нового канала — 30 дней (B5; в P3 — своя глубина канала `history_days`) |
 | Данные поста | Текст, дата, тип медиа, форвард, просмотры и пересылки; просмотры обновляются при перепроверке (уточнение к B10, B11). Версии правок не хранятся, правки и удаления в обзоре не показываются (B8, B9). Медиа — только тип, комментарии не собираются (B12, B13). Реклама скрыта, счётчик в `status` (B14) |
 | Выдача постов | Отметка — одно число на канал (E1). Порядок по каналам, до 15 постов на канал за круг (в P5 — круги, пока есть место на странице), до 40 000 символов на ответ (E3–E5). Режимы `full` / `brief` / `headlines` (E6). Репост — один пост + «также переслали», перепечатки по похожести текста (E7, E8). Порог «много непрочитанного» — 300 (E2; в P3 заменён оценкой объёма в `status` и обзором частями). Отметка ставится сама в конце обзора (E11; в P3 — отметка и память только после «прочитал») |
-| Память | Лимиты 3500 / 6000 / 40 000 (F1). Шапка карточки ≤ 800 (F2). Досье — строками, темы — общий словарь (F3, F4). Прогнозы — таблица, только со сроком, исход предлагает Claude, подтверждаете вы, простой счёт «сбылось N из M» (F5–F8). Обязательные темы «Прогнозы» и «Смена позиций» (F9). Сжатие по размеру (F10). Claude пишет сам и сообщает итог (F11). `_global` — сюжеты, интересы, ваши гипотезы (F12). Откат по SSH, предупреждение о пропавших ссылках (F13, F14) |
+| Память | Лимиты 4500 / 6000 / 100 000 (F1). Шапка карточки ≤ 800 (F2). Досье — строками, темы — общий словарь (F3, F4). Прогнозы — таблица, только со сроком, исход предлагает Claude, подтверждаете вы, простой счёт «сбылось N из M» (F5–F8). Обязательные темы «Прогнозы» и «Смена позиций» (F9). Сжатие по размеру (F10). Claude пишет сам и сообщает итог (F11). `_global` — сюжеты, интересы, ваши гипотезы (F12). Откат по SSH, предупреждение о пропавших ссылках (F13, F14) |
 | MCP | Официальный SDK `mcp` 2.x (G1). 11 инструментов, компактный текст, ref вида `rbc/45120` (G2–G4). Правила отдаёт `guide` (G5). Описания и ошибки на английском (G6). Читающие инструменты помечены «только чтение» (G7). Обзор сохраняется внутри `mark_read` (G8). `stats` — позже (G9). Скил тонкий, запуск по «тг:» и обычным фразам (H2, H3) |
 | Доступ | Заголовок с токеном, если в аккаунте есть «Request headers»; иначе секрет в пути + пропуск только с адресов Anthropic `160.79.104.0/21 153.61.208.0/20` (I2). Секрет меняется при утечке (I4) |
 | База | PostgreSQL 18, psycopg 3, свои SQL-миграции (D1, D3, D4). Доступ с ПК через SSH-туннель (D2). Посты хранятся вечно, поиска по смыслу не будет (D5, D6). Журнал вызовов инструментов (D8) |
@@ -97,7 +97,7 @@ Telegram ──► collector (Telethon) ──► postgres 18 ◄── mcp (MCP
 
 ### Что сохраняется и как помечается
 
-- **Поля:** `msg_id`, `date` (UTC), текст, подпись или плоский текст rich-поста, `media_kind` (`photo` / `video` / `document` / `audio` / `voice` / `poll` / `webpage` / `other`), `views`, `forwards`, `fwd_from_chat_id` + `fwd_from_msg_id`, `grouped_id`. Служебные сообщения и пустые без медиа пропускаются.
+- **Поля:** `msg_id`, `date` (UTC), текст, подпись или плоский текст rich-поста (медиа-блок rich-поста — строка-метка `[photo]` / `[video]` / `[audio]` / `[document]` / `[embed]` / `[map]`, следом подпись; само медиа не хранится), `media_kind` (`photo` / `video` / `document` / `audio` / `voice` / `poll` / `webpage` / `other`), `views`, `forwards`, `fwd_from_chat_id` + `fwd_from_msg_id`, `grouped_id`. Служебные сообщения и пустые без медиа пропускаются.
 - **Альбомы** хранятся как отдельные сообщения, а склеиваются при выдаче по `grouped_id` (ref — по минимальному `msg_id`). Так альбом, пришедший в два прохода, ничего не ломает.
 - **Реклама** — регулярка из первой версии («erid», «#реклама», «на правах рекламы», «партнёрский пост», «реклама» целой строкой) → `is_ad`. В выдачу не попадает, считается в `status`.
 - **Дубли** → `dup_of` (ссылка на оригинал): форвард из канала, который есть в базе, — по `fwd_from`; перепечатка — текст ≥ 200 символов после нормализации (без ссылок, эмодзи и хэштегов), другой канал, окно 7 дней, `similarity ≥ state.dup_similarity` (0,8; подобрать на данных). Оригинал — самый ранний пост.
@@ -234,6 +234,10 @@ CREATE INDEX dossier_topic_idx ON dossier (COALESCE(channel_id, 0), topic_id, da
 ALTER TABLE dossier ADD CONSTRAINT dossier_post_channel_fk
   FOREIGN KEY (channel_id, post_id) REFERENCES posts (channel_id, id);
 CREATE UNIQUE INDEX dossier_note_uq ON dossier (topic_id, text) WHERE kind = 'note';
+-- миграция 006 (вместо dossier_ref_uq из 003 — ключ с kind): по одному посту в теме — строки
+-- с разными текстами; тот же текст (любой kind) — повтор
+CREATE UNIQUE INDEX dossier_ref_text_uq
+  ON dossier (COALESCE(channel_id, 0), topic_id, post_id, md5(text)) WHERE post_id IS NOT NULL;
 
 CREATE TABLE forecasts (
   id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -277,7 +281,7 @@ CREATE TABLE state (key text PRIMARY KEY, value jsonb NOT NULL);
 -- schema_migrations (version int PRIMARY KEY, name text, applied_at timestamptz) создаёт сам раннер миграций (app/common/migrate.py), не 001_init.sql
 ```
 
-**Ключи `state` и значения по умолчанию.** `poll_minutes` 20 · `history_days` 30 · `recheck_hours` 6 · `recheck_days` 3 · `join_per_day` 15 · `join_per_pass` 1 · `resolve_per_pass` 5 · `join_flood_until` (ISO UTC, пишет коллектор) · `flood_wait_max_s` 30 · `flood_until` · `request_gap_s` 1 · `flood_extra_s` 5 · `flood_retries` 2 · `batch_size` 100 · `dup_similarity` 0,8 · `dup_window_days` 7 · `page_chars` 40000 · `page_per_channel` 15 · `mode_chars` {full: 1200, brief: 300, headlines: 120} · `part_chars` 90000 · `parts_max` 3 · `card_max` 3500 · `head_max` 800 · `topic_soft` 4500 · `topic_max` 6000 · `dossier_channel_max` 40000 · `topic_similar` 0,6 · `entry_max` 400 · `dossier_warn` 36000 · `forecast_min` 5 · `timezone` Asia/Tbilisi · `last_pass` · `last_recheck_at` · `pass_stale_min` 60 · `backup_pulled_at` · `guide` (текст правил, переопределяет файл `mcp/guide.md`, если задан).
+**Ключи `state` и значения по умолчанию.** `poll_minutes` 20 · `history_days` 30 · `recheck_hours` 6 · `recheck_days` 3 · `join_per_day` 15 · `join_per_pass` 1 · `resolve_per_pass` 5 · `join_flood_until` (ISO UTC, пишет коллектор) · `flood_wait_max_s` 30 · `flood_until` · `request_gap_s` 1 · `flood_extra_s` 5 · `flood_retries` 2 · `batch_size` 100 · `dup_similarity` 0,8 · `dup_window_days` 7 · `page_chars` 40000 · `page_per_channel` 15 · `mode_chars` {full: 1200, brief: 300, headlines: 120} · `part_chars` 90000 · `parts_max` 3 · `card_max` 4500 · `head_max` 800 · `topic_soft` 4500 · `topic_max` 6000 · `dossier_channel_max` 100000 · `topic_similar` 0,6 · `entry_max` 400 · `ref_entries_max` 2 · `dossier_warn` 90000 · `forecast_min` 5 · `timezone` Asia/Tbilisi · `last_pass` · `last_recheck_at` · `pass_stale_min` 60 · `gap_days` 7 · `backup_pulled_at` · `guide` (текст правил, переопределяет файл `mcp/guide.md`, если задан).
 
 **Объём.** \~30 каналов × \~20 постов в день × \~1,5 КБ ≈ 1 МБ в день текста; с индексами — ориентировочно 1–2 ГБ в год. Диска 30 ГБ хватит на годы вместе с 7 дампами.
 
@@ -292,7 +296,7 @@ CREATE TABLE state (key text PRIMARY KEY, value jsonb NOT NULL);
 - **Даты** на входе и выходе — время Тбилиси: `2026-11-24` или `2026-11-24 14:05`; в базе — UTC.
 - **Объём** любого ответа ≤ `page_chars` (40 000). Что не влезло — на следующую страницу, с `left` и `cursor` в заголовке. `page_chars` меньше 2000 (`PAGE_MIN`, проверка значения, не ключ) — ошибка вместо ответа: `ERROR server_error: state.page_chars <N> is below 2000. Tell the user to fix it on the server.`
 - **Формат** — компактный текст (примеры ниже) для постов и памяти; короткая строка `OK: …` для записи. Формат закреплён снапшот-тестами.
-- **Ошибки** — одной строкой `ERROR <code>: <что случилось>. <что делать>`. Коды: `unknown_channel`, `unknown_ref`, `ref_wrong_channel`, `too_long`, `version_conflict`, `similar_topic`, `topic_full`, `bad_cursor`, `bad_args`, `limit`, `server_error` (неисправность на сервере: `page_chars` ниже 2000 — чинит пользователь; сбой БД на записи `remember`).
+- **Ошибки** — одной строкой `ERROR <code>: <что случилось>. <что делать>`. Коды: `unknown_channel`, `unknown_ref`, `ref_wrong_channel`, `too_long`, `version_conflict`, `similar_topic`, `topic_full`, `bad_cursor`, `bad_args`, `limit`, `ref_limit` (по одному посту в теме канала уже `ref_entries_max` строк досье), `server_error` (неисправность на сервере: `page_chars` ниже 2000 — чинит пользователь; сбой БД на записи `remember`).
 - **Описания инструментов** — на английском, 1–3 предложения: они лежат в каждом чате с коннектором. Читающие инструменты помечены `readOnlyHint`.
 - **Журнал:** каждый вызов пишется в `tool_calls` (аргументы без текстов, время, размер ответа; `ok` = false, если хоть одна строка ответа — ошибка: `ERROR …` или `<n>. ERROR …`).
 
@@ -318,7 +322,7 @@ Write to channel memory only the channel author's own words, with a post ref.
 | `get_posts` | `refs` (1–20) | нет |
 | `channel_posts` | `channel`, `since`?, `until`?, `mode` = `brief`, `cursor`? | нет |
 | `search` | `query`, `channels`?, `group`?, `since`?, `until`?, `limit` = 20, `offset` = 0 | нет |
-| `memory_read` | `channels` (1–30), `card` = `full`/`head`/`none`, `index` = false, `topics`?, `forecasts` = `none`/`open`/`all`, `digests` = 0, `skip` = 0 | нет |
+| `memory_read` | `channels` (1–30), `card` = `full`/`head`/`none`, `index` = false, `topics`?, `forecasts` = `none`/`open`/`all`, `digests` = 0, `skip` = 0, `refs_only` = false | нет |
 | `remember` | `items` (1–50), см. ниже | да |
 | `memory_rewrite` | `kind` = `card`/`topic`, `channel`, `text`, `head`? (карточка), `version`? (карточка), `topic`?, `covers_until`? (тема) | да |
 | `channels` | `action` = `list`/`add`/`pause`/`resume`/`archive`/`set_groups`/`set_side`, `target`? или `targets`? (1–30, только `add`), `groups`?, `side`?, `history_days`? (1–365, только `add`) | да |
@@ -338,8 +342,9 @@ plan full: 3 parts of ≤ 90k chars
   part 2/3 ≈ 61k · Китай, Россия (1/2): #2, #5
   part 3/3 ≈ 35k · Россия (2/2), no group: #4, #9
 errors: closed_chan (invite expired) · collector idle > 60 min: no
+gaps 7d: 3 missing ids · econ_x 2 · rates_y 1
 forecasts overdue 2: econ_x#14 (12-20) · macro_z#3 (11-30)
-memory: 3 topics need compaction · econ_x dossier 36 800/40 000
+memory: 3 topics need compaction · econ_x dossier 91 800/100 000
 ```
 
 Первая строка: проваленный проход (`fatal` в `state.last_pass`, «Цикл опроса» п. 5) показан вместо `(ok, 41 new)` как `last pass 09:00 (FAILED: AuthKeyUnregisteredError; check the session: ops/login.sh)`; сетевой сбой (`net: true` в `last_pass`: Telegram недоступен на подключении или пробе) — как `last pass 09:00 (FAILED: Telegram unreachable: ConnectionError)`, без `ops/login.sh`: сессия цела, следующий проход переподключается.
@@ -349,6 +354,8 @@ memory: 3 topics need compaction · econ_x dossier 36 800/40 000
 Строка `joins`: каналов в очереди на вступление (опознанные, `tg_id` есть; как `in queue` в `channels list`) · каналов, которые коллектор ещё не опознал (`new`/`joining` без `tg_id`, не участник, без заявки; как `to identify` в `channels list`) · вступлений за скользящие 24 ч / `join_per_day` · пауза вступлений после FloodWait (`join flood: until HH:MM`, иначе `none`).
 
 Строка `errors`: каналы с ошибкой (кроме `archived`) или `none` · `collector idle > N min: yes|no` (возраст `last_pass` ≥ `pass_stale_min`); до первого прохода коллектора (`last_pass` нет) — `collector: no pass yet`.
+
+Строка `gaps` (справочная, не ошибка): `gaps <gap_days>d: N missing ids · канал n · …` — пропущенные id сообщений по хранимым постам с датой за последние `gap_days` дней: на канал `max(msg_id) − min(msg_id) + 1 − число постов` (реклама и удалённые хранятся — не пропуск; служебные сообщения вроде закрепов коллектор не хранит — считаются). Каналы по числу пропусков (затем по имени), не больше трёх, остальные — `· +N channels`; пропусков нет — `gaps 7d: none`.
 
 Строки `plan`: раскладка непрочитанного режима `mode` (по умолчанию `full`) на части ≤ `part_chars` знаков, не больше `max_parts` (по умолчанию `state.parts_max`). Элементы — группы (канал в нескольких — в первой по имени, без группы — `no group`); группа больше `part_chars` дробится по каналам (`Россия (1/2)`). В части: группы в порядке раскладки, `#id` каналов по возрастанию — их передают в `fetch_new(channels=[…], mode)`. Строк плана нет, если всё в одной части или непрочитанного нет. Частей нужно больше `max_parts` — вместо плана одна строка с числом частей по каждому режиму: `plan brief: does not fit 3 parts: full 5 parts · brief 3 parts · headlines 1 part`. Неизвестный `mode` или `max_parts < 1` → `bad_args`.
 
@@ -423,7 +430,7 @@ Open forecasts: 1 (12-20) · hit 1 of 1 · few data
 card:
 ## Профиль
 Экономист, прорыночный, критикует ЦБ. 3–5 постов в день, много графиков.
-index: 2 topics · dossier 5 320/40 000 chars
+index: 2 topics · dossier 5 320/100 000 chars
 - Бюджет · 420 chars · 1 entry · last 2026-11-03
 - Ставка ЦБ · 4 900 chars · 2 entries · last 2026-11-24 · needs_compaction
 ## Смена позиций · econ_x · 69 chars · 2 entries
@@ -434,10 +441,19 @@ index: 2 topics · dossier 5 320/40 000 chars
   outcome: ставку сохранили · https://cbr.ru/press/1
 - #14 · 2026-11-02 · due ~2026-12-20 · open · в декабре ставку не снизят · econ_x/15
 # rates_y · no card
-index: 0 topics · dossier 0/40 000 chars
+index: 0 topics · dossier 0/100 000 chars
 # digest #41 · 2026-11-24 21:05 · scope Экономика · 1 post
 Обзор третий: нефть дорожает.
 left 2 blocks, next: _global. Call memory_read with the same arguments and skip=5
+```
+
+`refs_only=true` — вместо карточки, оглавления и тем один блок на канал: какие посты уже процитированы в памяти, без текстов (изучить канал, не записывая повторов). Ссылки — посты всех не отозванных строк `entry`/`shift` досье канала (свёрнутые сводкой тоже: строки остаются в базе), пост в теме один раз, по `msg_id`; темы по названию; последняя строка `- Прогнозы:` — посты прогнозов канала (если есть). В канале — только номера (все посты этого канала), в `_global` — полные ref (`econ_x/4512`). `N refs` — все показанные ссылки (пост в двух темах — дважды, прогнозы тоже), `in M topics` — число строк («Прогнозы» — тоже тема); пусто — `# <канал> · refs · 0 refs`. Вместе с `index=true`, `topics`, `forecasts` ≠ `none` или `digests` > 0 — `bad_args`; `card` не учитывается. Страницы и `skip` — как у остальных блоков.
+
+```text
+# spydell_finance · refs · 7 refs in 3 topics
+- Нефть: 10225, 10229
+- Ставка ЦБ: 10109, 10114, 10260
+- Прогнозы: 10203, 10231
 ```
 
 ### `remember`
@@ -452,13 +468,13 @@ left 2 blocks, next: _global. Call memory_read with the same arguments and skip=
 | `outcome` | `forecast_id`, `status` = `hit`/`miss`/`unclear`, `note`, `source_url`? | Закрывает прогноз. Только после вашего подтверждения в чате (правило guide) |
 | `note` | `topic`, `text` | Только `_global`: ваши слова — интересы, гипотезы |
 
-Проверки сервера: `ref` существует и принадлежит этому каналу (`unknown_ref`, `ref_wrong_channel`); длина (`too_long`); новая тема, похожая на существующую (trigram ≥ 0,6), отклоняется с списком кандидатов (`similar_topic`), если не передан `new_topic: true`; тема длиннее 6000 не принимает записи до сжатия (`topic_full`). Повтор той же записи (канал + тема + ref) не создаёт дубля. В ответе — предупреждения `needs_compaction` (тема > 4500) и `dossier_near_limit` (канал > 36 000).
+Проверки сервера: `ref` существует и принадлежит этому каналу (`unknown_ref`, `ref_wrong_channel`); длина (`too_long`); новая тема, похожая на существующую (trigram ≥ 0,6), отклоняется с списком кандидатов (`similar_topic`), если не передан `new_topic: true`; тема длиннее 6000 не принимает записи до сжатия (`topic_full`). Повтор той же записи (канал + тема + ref + текст, любой `type`) не создаёт дубля; по одному посту в теме канала — не больше `ref_entries_max` (2) строк `entry`/`shift` вместе, следующая — `ERROR ref_limit: <ref> already has 2 rows in <тема> of <канал>. Add the new point to one of them via a topic summary (memory_rewrite kind=topic), or cite another post.` (повтор не отклоняется). В ответе — предупреждения `needs_compaction` (тема > 4500) и `dossier_near_limit` (канал > 90 000).
 
 ```text
 1. OK: entry saved · econ_x · Ставка ЦБ · 2 840 chars
 2. OK: shift saved · econ_x · Инфляция · new topic · 38 chars
 3. ERROR ref_wrong_channel: rates_y/7 is a post of rates_y, not of econ_x. Write to a channel's memory only its author's words, with a ref to its own post.
-4. OK: entry already saved · econ_x · Ставка ЦБ · 4 620 chars · needs_compaction · dossier_near_limit 36 080/40 000
+4. OK: entry already saved · econ_x · Ставка ЦБ · 4 620 chars · needs_compaction · dossier_near_limit 90 080/100 000
 5. OK: note saved · _global · Интересы · new topic · 17 chars
 6. OK: forecast saved · econ_x · #14 · due ~2026-12-20
 7. OK: outcome saved · econ_x · #9 · hit · hit 1 of 1 · few data
@@ -471,7 +487,7 @@ left 2 blocks, next: _global. Call memory_read with the same arguments and skip=
 
 ### `memory_rewrite`
 
-- `kind=card`: заменяет карточку и шапку целиком. Отказ: `too_long` (> 3500 / > 800), `version_conflict` (с номером текущей версии). Прежняя версия уходит в `card_history`. Предупреждение: `lost refs: econ_x/4100, econ_x/4400` — ссылки, бывшие в старой версии и пропавшие в новой.
+- `kind=card`: заменяет карточку и шапку целиком. Отказ: `too_long` (> 4500 / > 800), `version_conflict` (с номером текущей версии). Прежняя версия уходит в `card_history`. Предупреждение: `lost refs: econ_x/4100, econ_x/4400` — ссылки, бывшие в старой версии и пропавшие в новой.
 - `kind=topic`: добавляет сводку (`summary`) с `covers_until`; старые записи остаются в базе, но больше не читаются. Записи типа `shift` и прогнозы в сводку не сворачиваются: они читаются всегда. Предупреждение о пропавших ссылках — как для карточки.
 
 ```text
@@ -514,8 +530,8 @@ OK: econ_x active → paused
 
 |  | Шапка | Карточка | Досье | Прогнозы |
 | --- | --- | --- | --- | --- |
-| Что | Профиль + линия в 2–4 строках | Профиль, линия (≤ 6 тезисов), журнал (≤ 10 строк), темы досье | Темы: сводка + датированные записи со ссылками | Утверждение, срок, ссылка, исход |
-| Лимит (символов) | 800 | 3500 | 6000 на тему (сжатие с 4500), 40 000 на канал | 400 на утверждение |
+| Что | Профиль + линия в 2–4 строках | Профиль, линия (≤ 9 тезисов, можно подблоками по предметам), журнал (≤ 10 строк), темы досье | Темы: сводка + датированные записи со ссылками | Утверждение, срок, ссылка, исход |
+| Лимит (символов) | 800 | 4500 | 6000 на тему (сжатие с 4500), 100 000 на канал | 400 на утверждение |
 | Когда читается | Каждый обзор | «Что думает X», перед перезаписью | «Подробнее», «как менялась позиция» | Открытые — в шапке и `status`; все — по запросу |
 | Как пишется | `memory_rewrite` (вместе с карточкой) | `memory_rewrite`, целиком, с `version` | `remember` (вставка), `memory_rewrite` (сводка) | `remember` (`forecast`, `outcome`) |
 
@@ -525,8 +541,11 @@ OK: econ_x active → paused
 # econ_x · v7 · 2026-11-24
 ## Профиль
 Экономист, прорыночный, критикует ЦБ. 3–5 постов в день, много графиков.
-## Линия (≤ 6 тезисов)
+## Линия (≤ 9 тезисов)
+### Макро
 - Инфляция недооценена, снижать ставку рано (с октября) · econ_x/4100
+### ИИ
+- Пузырь в ИИ-акциях, коррекция до весны (с ноября) · econ_x/4490
 ## Журнал (≤ 10 строк)
 - 11-24: впервые признал риск рецессии · econ_x/4512
 ## Досье: темы
@@ -557,9 +576,9 @@ summary #57 (to 2026-10-01): с весны считает инфляцию не�
 ### Сжатие
 
 - **Карточка:** журнал — скользящее окно из 10 строк, старые вливаются в линию.
-- **Тема:** при `needs_compaction` (> 4500) записи старше \~60 дней сворачиваются в сводку с 2–3 ключевыми ссылками, цель \~3000. Смены позиций и прогнозы не сворачиваются.
+- **Тема:** при `needs_compaction` (> 4500) записи старше \~90 дней сворачиваются в сводку с 2–3 ключевыми ссылками, цель \~3000. Смены позиций и прогнозы не сворачиваются. Тема больше \~4500 — лучше разделить её на две, чем растить.
 - **Когда:** после обзора, не больше 2–3 тем за раз; если тема дошла до 6000 — сервер сам не принимает записи до сжатия.
-- **Досье > 40 000:** Claude предлагает объединить мелкие темы или сжать старые.
+- **Досье около 100 000** (`dossier_near_limit` с 90 000)**:** Claude предлагает объединить мелкие темы или сжать старые.
 
 ### Откат и экспорт (команды по SSH)
 
@@ -597,10 +616,10 @@ summary #57 (to 2026-10-01): с весны считает инфляцию не�
 1. **«Тг: что нового» / «…по Китаю».** `guide(digest)` → `status`: объём непрочитанного по режимам и план частей → `memory_read(_global, card=full)` → `fetch_new` до конца страниц (одна часть — всё непрочитанное; часть плана — `fetch_new(channels=["#1", …], mode)`) → обзор → ждать «прочитал» или «дальше» → `remember` одним пакетом → `memory_rewrite` для каналов со сдвигами → `mark_read(cursor, digest, scope)` (`scope` — подпись части, «часть 1/3 · Экономика»). Без подтверждения ничего не пишется, посты остаются непрочитанными. К следующей части — только после «дальше»; Claude предлагает читать её в новом чате (одна часть — один чат: посты прошлых частей не забивают контекст), здесь же — только по вашей просьбе; сквозной итог по частям — по усмотрению Claude или по просьбе. В новом чате `status` строит план заново по непрочитанному. Страницы части — `fetch_new(cursor)` (фильтр хранится в курсоре), `mark_read` — только с курсором `fetch_new`. Сжатие тем — после, если есть флаги.
 2. **«Подробнее про пункт 3».** `get_posts` → `search` по ключевым словам на двух языках за 30 дней → разбор. В новом чате — сначала `memory_read(digests=1)`.
 3. **«Что @X думает про Y» → «а подробнее?»** `memory_read(card=full)` → при «подробнее» `memory_read(index, topics)` → если пусто, `search(channels=[X], since=полгода)` + `get_posts` и запись найденного через `remember`.
-4. **«Добавь @x в группу Китай».** `channels(add)` (или `targets` — до 30 каналов разом) → коллектор вступает по очереди и грузит `history_days` дней (по умолчанию 30) → «изучи @x»: `guide(channel)`, `channel_posts` за 2 недели в `brief` + `search` по 3–5 ключевым темам → стартовая карточка, шапка и досье. Лучше на Opus.
+4. **«Добавь @x в группу Китай».** `channels(add)` (или `targets` — до 30 каналов разом) → коллектор вступает по очереди и грузит `history_days` дней (по умолчанию 30) → «изучи @x»: `guide(channel)`, если темы уже есть — `memory_read(refs_only=true)`, чтобы не писать записи по уже использованным постам (на пост в теме ≤ 2 строк, третья — `ref_limit`); `channel_posts` за 2 недели в `brief` + `search` по 3–5 ключевым темам; больше 50 постов — параллельные агенты только на чтение по периодам (`channel_posts(since, until)`), каждый возвращает JSON записей (`type`, `topic`, `text`, `ref`) и ничего не пишет → главный чат пишет одним `remember` (~3–4 тыс. знаков на тему) → стартовая карточка, шапка и досье. Лучше на Opus.
 5. **Прогноз дошёл до срока.** `status` показывает просроченный → в конце обзора Claude пишет предложенный исход (по постам или, если вы попросите, по интернету) → после вашего «да» — `remember(outcome)`.
 6. **Неделю не читал.** `status` → 900 постов, `plan full: does not fit 3 parts` → варианты: короче (`status(mode="brief")` или `headlines` — план в этом режиме), больше частей (`status(max_parts=5)`) или `mark_read(before_date)` для старого (посты остаются в поиске) → обзор по частям, каждая со своим «прочитал».
-7. **«Дай всё по @X».** `memory_read(card, index)` → уточнить период → месяц: `channel_posts` страницами в `brief`; всё время: досье целиком + последние 2 недели. Claude прямо говорит, если сырые посты не влезут в чат.
+7. **«Дай всё по @X».** `memory_read(card, index)` → уточнить период → месяц: `channel_posts` страницами в `brief`; всё время: досье целиком (до 100 000 знаков ≈ 35–40 тыс. токенов — Claude заранее предупреждает и читает частями через `skip`) + последние 2 недели. Claude прямо говорит, если сырые посты не влезут в чат.
 8. **«Запомни: слежу за …».** `remember(type=note)` в `_global`.
 
 ### Скил и проект в claude.ai
@@ -783,7 +802,7 @@ P0 (этот документ) закрыт. Каждый пункт ниже �
 **Проверить в первую неделю чтения (P5)**
 
 - [ ] Реальный расход одного обзора на Pro: укладывается ли в лимит пятичасового окна в режиме `full` или нужен `brief` по умолчанию
-- [ ] Лимиты памяти 3500 / 6000 / 40 000 на реальных размерах
+- [ ] Лимиты памяти 4500 / 6000 / 100 000 на реальных размерах
 - [ ] Порог перепечаток `dup_similarity` — нет ли ложных склеек
 - [ ] Ложные срабатывания регулярки рекламы («покажи скрытую рекламу»)
 

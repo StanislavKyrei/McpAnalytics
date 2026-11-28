@@ -8,7 +8,7 @@
     card:
     ## Профиль
     …
-    index: 2 topics · dossier 4 040/40 000 chars
+    index: 2 topics · dossier 4 040/100 000 chars
     - Бюджет · 1 200 chars · 3 entries · last 2026-11-02
     - Ставка ЦБ · 4 840 chars · 7 entries · last 2026-11-24 · needs_compaction
     ## Ставка ЦБ · econ_x · 2 840 chars · 7 entries
@@ -31,6 +31,8 @@ forecasts; a title not in `topics` = `no such topic` with the close titles by
 `state.topic_similar`, N37), then the forecasts block for `forecasts=open|all`. Then the last
 `digests` digests of reader 1, newest first. The blocks come in this fixed order; `skip` =
 blocks already read.
+`refs_only` replaces all of that by one block per channel: the posts its dossier rows and
+forecasts cite, by topic (`_refs`).
 Blocks that do not fit `state.page_chars` are counted in the last line, which names the next
 one and the `skip` that reads on from it (N36).
 """
@@ -109,6 +111,20 @@ SELECT f.id, f.made_at, f.deadline, f.deadline_estimated, f.status, f.statement,
 FROM forecasts f JOIN posts p ON p.id = f.post_id JOIN channels pc ON pc.id = p.channel_id
 WHERE f.channel_id = %s
 ORDER BY f.deadline, f.id
+"""
+
+# Posts cited by a channel's dossier rows (folded ones too, not revoked) and by its forecasts
+# (`%(forecasts)s` = the virtual topic's title, last): a post once per topic, by msg_id.
+REFS = """
+SELECT false, t.title, pc.username, pc.tg_id, p.msg_id
+FROM dossier d JOIN topics t ON t.id = d.topic_id
+JOIN posts p ON p.id = d.post_id JOIN channels pc ON pc.id = p.channel_id
+WHERE COALESCE(d.channel_id, 0) = %(ch)s AND d.kind IN ('entry', 'shift') AND d.revoked_at IS NULL
+UNION
+SELECT true, %(forecasts)s, pc.username, pc.tg_id, p.msg_id
+FROM forecasts f JOIN posts p ON p.id = f.post_id JOIN channels pc ON pc.id = p.channel_id
+WHERE f.channel_id = %(ch)s
+ORDER BY 1, 2, 5, 3, 4
 """
 
 DIGESTS = """
@@ -269,6 +285,22 @@ async def _forecasts(
     return "\n".join(lines)
 
 
+async def _refs(conn: AsyncConnection, cid: int, name: str) -> str:
+    """`# <channel> · refs · N refs in M topics`, then `- <topic>: <ref>, …` by title and
+    `- Прогнозы: …` last. N counts every ref shown, M every line. A channel's refs are msg_ids
+    (all its own posts, Hard rule 5); `_global`'s are full refs."""
+    cur = await conn.execute(REFS, {"ch": cid, "forecasts": FORECASTS})
+    topics: dict[str, list[str]] = {}
+    for _, title, username, tg_id, msg_id in await cur.fetchall():
+        ref = str(msg_id) if cid else ref_of(username, tg_id, msg_id)
+        topics.setdefault(title, []).append(ref)
+    count = _plural(sum(len(refs) for refs in topics.values()), "ref", "refs")
+    if topics:
+        count += f" in {_plural(len(topics), 'topic', 'topics')}"
+    lines = [f"- {title}: {', '.join(refs)}" for title, refs in topics.items()]
+    return "\n".join([SEP.join([f"# {name}", "refs", count]), *lines])
+
+
 def _digest(row: tuple[int, datetime, str | None, int | None, str], tz: ZoneInfo) -> str:
     did, created_at, scope, posts_count, text = row
     parts = [f"# digest #{did}", show(created_at, tz)]
@@ -282,6 +314,25 @@ def _digest(row: tuple[int, datetime, str | None, int | None, str], tz: ZoneInfo
 def _left(left: int, name: str, skip: int) -> str:
     """`left N blocks, next: <name>. Call memory_read with the same arguments and skip=<M>`."""
     return f"left {_plural(left, 'block', 'blocks')}, next: {name}{CALL}{skip}"
+
+
+def _paged(blocks: list[tuple[str, str]], skip: int, limit: int) -> str:
+    """Blocks from `skip` on while they fit `limit`, then the `left` line if any remain."""
+    if skip >= len(blocks):
+        raise ToolError(
+            "bad_args",
+            f"skip={skip} is past the last of {len(blocks)} blocks",
+            "Pass the skip of the last line, or 0",
+        )
+    names = [name for name, _ in blocks]
+    # Room for the `left` line is reserved as if it were the page header's cursor: the line
+    # with the longest name and counts no shorter than any real one.
+    page = Page(limit, _left(len(names), max(names, key=len), len(names)))
+    shown = skip
+    while shown < len(blocks) and page.add(blocks[shown][1]):
+        shown += 1
+    rest = [_left(len(names) - shown, names[shown], shown)] if shown < len(names) else []
+    return "\n".join(page.blocks + rest)
 
 
 def _check(arg: str, value: str, modes: tuple[str, ...]) -> None:
@@ -300,16 +351,34 @@ async def render(
     forecasts: str = "none",
     digests: int = 0,
     skip: int = 0,
+    refs_only: bool = False,
 ) -> str:
-    """The answer: channel blocks with their topics and forecasts, then digests, from block
-    `skip` on, within `state.page_chars`."""
+    """The answer: channel blocks with their topics and forecasts, then digests (or only the
+    refs blocks), from block `skip` on, within `state.page_chars`."""
     _check("card", card, CARD_MODES)
     _check("forecasts", forecasts, FORECAST_MODES)
     if digests < 0:
         raise ToolError("bad_args", f"digests={digests} is negative", "Pass digests 0 or more")
     if skip < 0:
         raise ToolError("bad_args", f"skip={skip} is negative", "Pass skip 0 or more")
+    if refs_only:
+        passed = {
+            "index": index,
+            "topics": bool(topics),
+            "forecasts": forecasts != "none",
+            "digests": digests > 0,
+        }
+        if any(passed.values()):
+            extra = ", ".join(arg for arg, given in passed.items() if given)
+            raise ToolError(
+                "bad_args",
+                f"refs_only=true does not go with {extra}",
+                "Call memory_read with refs_only alone, or without it",
+            )
     chans = await _selected(conn, channels)
+    if refs_only:
+        blocks = [(name, await _refs(conn, cid, name)) for cid, name in chans.items()]
+        return _paged(blocks, skip, await get_page_chars(conn))
     asked = await _asked_topics(conn, topics or [])
     tz = await local_tz(conn)
     limit = await get_page_chars(conn)
@@ -356,22 +425,7 @@ async def render(
     if digests:
         cur = await conn.execute(DIGESTS, (READER, min(digests, limit // MIN_DIGEST)))
         blocks += [(f"digest #{row[0]}", _digest(row, tz)) for row in await cur.fetchall()]
-
-    if skip >= len(blocks):
-        raise ToolError(
-            "bad_args",
-            f"skip={skip} is past the last of {len(blocks)} blocks",
-            "Pass the skip of the last line, or 0",
-        )
-    names = [name for name, _ in blocks]
-    # Room for the `left` line is reserved as if it were the page header's cursor: the line
-    # with the longest name and counts no shorter than any real one.
-    page = Page(limit, _left(len(names), max(names, key=len), len(names)))
-    shown = skip
-    while shown < len(blocks) and page.add(blocks[shown][1]):
-        shown += 1
-    rest = [_left(len(names) - shown, names[shown], shown)] if shown < len(names) else []
-    return "\n".join(page.blocks + rest)
+    return _paged(blocks, skip, limit)
 
 
 @tool_errors
@@ -384,9 +438,10 @@ async def memory_read(
     forecasts: str = "none",
     digests: int = 0,
     skip: int = 0,
+    refs_only: bool = False,
 ) -> str:
-    """Memory of 1-30 channels (_global = everything): card full/head/none, index of topics,
-    topics' texts, forecasts none/open/all with score, the last N digests; skip = blocks read."""
+    """Memory of 1-30 channels (_global = all): card full/head/none, topic index, topic texts,
+    forecasts none/open/all, last N digests; refs_only = cited posts; skip = blocks read."""
     return await render(
         conn,
         channels,
@@ -396,4 +451,5 @@ async def memory_read(
         forecasts=forecasts,
         digests=digests,
         skip=skip,
+        refs_only=refs_only,
     )

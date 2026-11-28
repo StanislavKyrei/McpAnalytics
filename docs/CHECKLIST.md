@@ -166,11 +166,11 @@ SQL
     ```
     docker compose exec -T postgres psql -U tgreader -d tgreader -c "SELECT (at AT TIME ZONE 'Asia/Tbilisi')::date AS day, count(*) AS calls, sum(out_chars) AS chars, count(*) FILTER (WHERE tool = 'mark_read') AS digests FROM tool_calls WHERE at > now() - interval '7 days' GROUP BY 1 ORDER BY 1"
     ```
-  - размеры карточек (лимиты: карточка 3500, шапка 800):
+  - размеры карточек (лимиты: карточка 4500, шапка 800):
     ```
     docker compose exec -T postgres psql -U tgreader -d tgreader -c "SELECT CASE WHEN k.channel_id IS NULL THEN '_global' ELSE COALESCE(c.username, '#' || c.id) END AS channel, length(k.text) AS card, length(k.head) AS head, k.version FROM cards k LEFT JOIN channels c ON c.id = k.channel_id ORDER BY 2 DESC LIMIT 10"
     ```
-  - размеры досье (лимиты: досье канала 40 000, тема — сжатие после 4500, приём записей закрыт после 6000); считается так же, как в `memory_read`. Вставить блок ниже целиком, от первой строки до последней `SQL`:
+  - размеры досье (лимиты: досье канала 100 000, предупреждение с 90 000, тема — сжатие после 4500, приём записей закрыт после 6000); считается так же, как в `memory_read`. Вставить блок ниже целиком, от первой строки до последней `SQL`:
 
 ```
 docker compose exec -T postgres psql -U tgreader -d tgreader <<'SQL'
@@ -302,3 +302,24 @@ SQL
 ### P6 — после деплоя (к разделу 2)
 - [ ] **P6.2.3 (rich-посты).** После `ops/deploy.sh` с P6 один раз догрузить посты, которые коллектор пропускал с июля 2026: `ops/refetch.sh <число дней с 1 июля 2026 по сегодня>`. Скрипт печатает по каналу `rewound <канал>: <старый> -> <новый>, read up to <отметка>` и итог `N channels rewound`. Посты ниже отметки «прочитано» вернутся прочитанными: в `fetch_new` их не будет, их видно через `search` / `channel_posts`. Дождаться прохода коллектора (на большом окне — нескольких проходов), затем вызвать `status`. В `last pass … (ok, N new)` должно быть заметное `N`, в `errors` — ни одной новой ошибки. Если в логе коллектора есть строки `blank message … dropped; fields: …`, переписать имена полей и сообщить.
 - [ ] **P6.2.4 (СТОП, деплой).** После слияния `task/P6-rich-messages` в `main`: `ops/deploy.sh`, затем шаг P6.2.3 выше. После прохода коллектора в чате вызвать `status` и `search` по слову из rich-поста (пост нового формата Telegram: заголовки, списки, таблицы) — пост должен найтись с плоским текстом. `docker compose logs collector | grep "blank message"` не должен показывать rich-посты (в списке полей нет `rich_message`). Код P6 до этого шага проверен только на фейках.
+
+### P7 — перед деплоем (к разделу 1)
+- [ ] **P7.2.1 (миграция 006).** Миграция `006_dossier_text_dedup.sql` заменяет уникальный индекс досье на `dossier_ref_text_uq` (канал, тема, пост, `md5(text)`) — без `kind`. Если на сервере в одной теме по одному посту уже есть строки `entry` и `shift` с одинаковым текстом, миграция упадёт и откатится, `mcp` не стартует. Перед `ops/deploy.sh` с P7 выполнить на сервере (только чтение):
+  ```
+  docker compose exec -T postgres psql -U tgreader -d tgreader -c "SELECT channel_id, topic_id, post_id, count(*) FROM dossier WHERE post_id IS NOT NULL GROUP BY channel_id, topic_id, post_id, md5(text) HAVING count(*) > 1"
+  ```
+  Ожидается `(0 rows)` — деплоить. Есть строки — не деплоить: посмотреть их (`SELECT id, kind, date, text FROM dossier WHERE channel_id = <channel_id> AND topic_id = <topic_id> AND post_id = <post_id>`; у `_global` `channel_id` пустой — тогда `channel_id IS NULL`), решить, какую из одинаковых строк удалить, удалить её вручную (`DELETE FROM dossier WHERE id = <id>`) и повторить проверку.
+
+### P7 — после деплоя (к разделам 1–2)
+- [ ] **P7.6.4 (правила).** Правка правил через `ops/guide.sh set` перекрывает новый `app/mcp/guide.md` (лимиты, `refs_only`, `gaps`, `[photo]`). Проверка на сервере: `docker compose exec -T postgres psql -U tgreader -d tgreader -c "SELECT key, length(value::text) FROM state WHERE key = 'guide'"`. Строка есть — сохранить свою правку (`ops/guide.sh show > ~/guide-old.md`, прислать Claude, если её надо перенести в `guide.md`), затем `ops/guide.sh clear`. Проверка: `ops/guide.sh show | grep -c refs_only` — не `0`.
+- [ ] **P7.1.1 (лимиты в `state`).** Новые умолчания — карточка 4500, досье канала 100 000, предупреждение с 90 000 — не действуют, если в таблице `state` есть свои строки этих ключей. Проверка: `docker compose exec -T postgres psql -U tgreader -d tgreader -c "SELECT key, value FROM state WHERE key IN ('card_max','dossier_channel_max','dossier_warn')"`. Ожидается `(0 rows)`. Есть строки и они не заданы вами намеренно — удалить вручную: `docker compose exec -T postgres psql -U tgreader -d tgreader -c "DELETE FROM state WHERE key IN ('card_max','dossier_channel_max','dossier_warn')"`. Действует со следующего вызова, без перезапуска. Проверка: в чате `status` — строка `memory:` показывает `dossier X/100 000`.
+- [ ] **P7.5.1 (пометки `[photo]`, по желанию).** Rich-посты, собранные до P7, остаются без строк `[photo]` / `[video]` / … на месте картинок. Чтобы пометки появились в постах последних 30 дней: `ops/refetch.sh 30` (вывод и прочитанность — как в шаге P6.2.3). `ops/refetch.sh` обновляет только текст; `is_ad` и `dup_of` у этих постов не пересчитываются.
+- [ ] **P7.5.1 (ложные «edited», к сведению).** Первая перепроверка коллектора после деплоя (`recheck_hours`, окно `recheck_days`, сейчас 3 дня) увидит у rich-постов с картинками новый текст с пометками и поставит им `edited_at` — в выдаче у них появится `edited`, хотя автор канала пост не правил, — и заново посчитает `is_ad`. Ничего не ломается; решить, нужно ли это чинить (отдельное задание).
+
+### P7 — живая проверка (СТОП 6.5, к разделу 5)
+- [ ] **P7.6.5 (пропуски spydell_finance).** На сервере `docker compose logs collector | grep "blank message"` — есть ли пустые сообщения spydell_finance. Нет — разбор плана подтверждён: пропуски id — реклама, удалённая автором канала до загрузки истории. Есть — переписать строки (без текста постов) и сообщить.
+- [ ] **P7.6.5 (claude.ai).** В новом чате проекта:
+  - `status` — в строке `memory:` `dossier X/100 000`, после `errors:` строка `gaps 7d: …` (или `gaps 7d: none`);
+  - «тг: покажи ссылки досье spydell_finance» → `memory_read(channels=["spydell_finance"], refs_only=true)` — блок `# spydell_finance · refs · N refs in K topics` с номерами постов по темам;
+  - вторая запись с другим текстом по тому же посту в той же теме (`remember`) → `entry saved`; тот же текст ещё раз → `entry already saved`; третья запись по этому посту в теме → `ERROR ref_limit: …`.
+  Сообщить Claude, что не совпало.

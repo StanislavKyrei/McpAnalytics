@@ -3,4 +3,4 @@ OK: card saved · econ_x · v2 · lost refs: econ_x/4100, econ_x/4400
 OK: card already saved · econ_x · v2
 ERROR version_conflict: the card of econ_x is v2, not v1. Read it with memory_read(card=full) and rewrite it from v2.
 OK: card saved · _global · v1
-ERROR too_long: text has 3501 chars, over 3500. Fold old journal lines into the line, keep at most 6 theses.
+ERROR too_long: text has 4501 chars, over 4500. Fold old journal lines into the line, keep at most 9 theses.

@@ -14,6 +14,7 @@ Human and agent documents around the code: what to build (`spec/`, `requests/`),
 - `RECIPES.md` — numbered checklists for changes across modules (English); `/task` spreads a recipe's places over subtasks, the implementer checks them.
 - `audit/2026-11-26.md` — registry of known problems (Russian): table `## Находки` with IDs A1–A28 from the audit and N1… found later, `## Группировка для P3`. P3 and folder `CLAUDE.md` «Known issues» cite these IDs.
 - `CHECKLIST.md` — the author's manual steps (setup, server and deploy, collector start, claude.ai project, regular backups), Russian; `/auto` appends leftover steps to «Открытые шаги» at a plan's end.
+- `../CHANGELOG.md` (repo root) — what each task changed, newest first (Russian, started in P7).
 - `CLAUDE.md` — this file.
 
 ## Contracts

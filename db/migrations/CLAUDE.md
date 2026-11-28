@@ -9,6 +9,7 @@ The only place the schema changes (Hard rule 7). Plain SQL, one file per change;
 - `003_memory.sql` — unique `dossier_ref_uq`, `forecasts_post_statement_uq`: repeated memory items insert nothing.
 - `004_subscription.sql` — `channels.member` (account is in the channel, default `false`; set `true` for existing `active`/`paused`), `channels.history_days` (`CHECK 1–365`, NULL = `state.history_days`).
 - `005_review_fixes.sql` — integrity in the schema (N26): `posts_channel_post_uq` `UNIQUE (channel_id, id)`, `posts_dup_of_check` (`dup_of <> id`), `posts_dup_idx` (`dup_of`, partial); generated `posts.norm` (text without links, hashtags, emoji) + `posts_norm_trgm_idx` (A5); `dossier_post_channel_fk`, `forecasts_post_channel_fk` (`(channel_id, post_id)` → `posts (channel_id, id)`); `forecasts_closed_check` (`open` ⇔ no `closed_at`); `dossier_note_uq` (`topic_id, text` of notes); `channels_invite_uq`; drops `cards_text_check`, `cards_head_check` (A15); trigger `read_state_forward_trg` (`read_state_forward()`: `read_until_id` never decreases).
+- `006_dossier_text_dedup.sql` — drops `dossier_ref_uq`; unique `dossier_ref_text_uq` on `(COALESCE(channel_id, 0), topic_id, post_id, md5(text))` where `post_id` is set: one post in a topic takes rows with different texts; the same text, whatever the `kind`, is a repeat.
 
 ## Contracts
 - Name `NNN_name.sql` (`migrate.NAME`); next number = highest + 1. The runner records `version` + file name in `schema_migrations`, which it creates itself (`CREATE_TABLE`), not a file.
@@ -17,7 +18,7 @@ The only place the schema changes (Hard rule 7). Plain SQL, one file per change;
   - `UNIQUE (channel_id, msg_id)` — `app/collector/store.py` upsert; `read_state` PK — `ADVANCE`, `READ_ALL` upserts; `topics.norm` UNIQUE — `remember` `ON CONFLICT (norm)`.
   - `channels_username_uq` on `lower(username)` — `targets.FIND`, `refs.BY_USERNAME`; `channels.status` `CHECK` — collector transitions and `channels` `MOVES` (recipe 5).
   - `cards_channel_uq` on `COALESCE(channel_id, 0)` — card key 0 = `_global` in `memory_read`, `memory_rewrite`, `app/cli/memory.py`; `cards_history_trg` — card versions for `memory_rewrite` and `card-restore`.
-  - `dossier_ref_uq`, `forecasts_post_statement_uq` — `ON CONFLICT DO NOTHING` in `remember`; `DROP_REPEATS` in `topic-merge`. `dossier_note_uq` — the same note text in a topic is stored once (a repeat raises `UniqueViolation`).
+  - `dossier_ref_text_uq` (006), `forecasts_post_statement_uq` — `ON CONFLICT DO NOTHING` in `remember`; `DROP_REPEATS` in `topic-merge`. `dossier_note_uq` — the same note text in a topic is stored once (a repeat raises `UniqueViolation`).
   - `posts.norm` + `posts_norm_trgm_idx` — `app/collector/dedup.py` `MATCHES` (reprints, `%`); the column is the only definition of the normalization (literal emoji characters; values fixed by `tests/test_schema.py` `test_posts_norm`): a change is a new migration.
 - Each length limit has one source: card `text`/`head` only `state.card_max`/`head_max` (`memory_rewrite._card`; no DB `CHECK` since `005`), `dossier.text` only `state.entry_max` (`remember`), `forecasts.statement` ≤ 400 a DB `CHECK` mirrored by the constant `remember.STATEMENT_MAX`.
 
