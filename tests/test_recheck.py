@@ -12,7 +12,7 @@ from app.collector.poll import run_pass
 from app.collector.tg import Tg
 from app.common.db import make_pool
 from app.common.state import get_state, set_state
-from tests.fakes import FakeClient, FakeClock, message, tg_channel
+from tests.fakes import FakeClient, FakeClock, message, rich, tg_channel
 
 pytestmark = pytest.mark.anyio
 
@@ -120,6 +120,22 @@ async def test_edits_deletions_and_views(pool):
     await a_pass(client, pool)
     assert asked(client) == [[2, 4], [5]]
     assert await post(pool, ch, 2) == ("plain news", False, NOW, None, 12, None, True)
+
+
+async def test_rich_post_edited_only_when_a_block_changes(pool):
+    ch = await channel(pool, "econ", 100)
+    client = FakeClient({100: [message(100, 1, "", views=5, rich_message=rich("intro", "body"))]})
+    await collected(pool, client)
+
+    client.messages[100] = [message(100, 1, "", views=6, rich_message=rich("intro", "body"))]
+    await set_states(pool, last_recheck_at=DUE)
+    await a_pass(client, pool)
+    assert await post(pool, ch, 1) == ("intro\nbody", False, None, None, 6, None, True)
+
+    client.messages[100] = [message(100, 1, "", views=7, rich_message=rich("intro", "new body"))]
+    await set_states(pool, last_recheck_at=DUE)
+    await a_pass(client, pool)
+    assert await post(pool, ch, 1) == ("intro\nnew body", False, NOW, None, 7, None, True)
 
 
 async def test_due_by_recheck_hours(pool):

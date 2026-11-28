@@ -18,8 +18,9 @@ The header comment of each script is its usage doc. None was ever run live; ever
 | `import-channels.sh <csv>` | server, `deploy` | `app.cli.import_channels` in `mcp`: `channels`, `channel_groups`, `NOTIFY` | `bash -n`; `tests/test_import_channels.py` |
 | `memory.sh` | server, `deploy` | `app.cli.memory` in `mcp`: cards, topics, summaries; `export` → host dir | `bash -n`; `tests/test_cli_memory.py` |
 | `guide.sh` | server, `deploy` | `app.cli.guide` in `mcp`: `state.guide` | `bash -n`; `tests/test_guide.py` |
+| `refetch.sh DAYS` | server, `deploy`, once after the P6 deploy | `app.cli.refetch` in `mcp`: `channels.last_collected_id` of `active` channels moved back, `NOTIFY`; read marks untouched | `bash -n`; `tests/test_cli_refetch.py` |
 
-`channels.example.csv` — sample `target,groups,side` for `import-channels.sh`; the real `channels.csv` is in `.gitignore`. Python side and command contracts of the last three: `app/cli/CLAUDE.md`.
+`channels.example.csv` — sample `target,groups,side` for `import-channels.sh`; the real `channels.csv` is in `.gitignore`. Python side and command contracts of the last four: `app/cli/CLAUDE.md`.
 
 ## Contracts
 - Names shared with other files: app dir `/srv/tg-reader` (`server-setup.sh` `APP_DIR`, `pull-backup.sh` `REMOTE_DIR`), DB user and name `tgreader` (`DB_USER`, `DB_NAME`, `LIVE_DB` = `docker-compose.yml` `POSTGRES_USER`, `POSTGRES_DB`), services `postgres`, `mcp`, `collector`, `caddy`, uid 1000 = `Dockerfile` `USER`.

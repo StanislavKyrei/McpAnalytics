@@ -9,11 +9,12 @@ import pytest
 from app.collector import joins
 from app.common.cursor import decode_cursor, encode_cursor
 from app.common.db import connect
-from app.common.state import set_state
+from app.common.state import get_state, set_state
 from app.mcp.tools.fetch_new import fetch_new, render
 from app.mcp.tools.posts import render_channel
 from app.mcp.tools.search import render as search
 from app.mcp.tools.status import render as status
+from tests.test_posts import RICH_TITLE, long_rich_text, post_lines
 
 pytestmark = pytest.mark.anyio
 
@@ -294,6 +295,34 @@ async def test_mode_cuts_text(db):
     text = out.splitlines()[3]
     assert text.startswith("> ") and text.endswith("[cut, 399]")
     assert len(text.removeprefix("> ").removesuffix(" [cut, 399]")) <= 120
+
+
+@pytest.mark.parametrize("mode", ["full", "brief", "headlines"])
+async def test_rich_post_cut_by_mode(db, mode):
+    """P6: a long rich post (title, paragraphs, list, table) starts with its title and is cut
+    to `mode_chars[mode]` with the full length."""
+    cid = await channel(db, "econ_x")
+    text = long_rich_text()
+    await post(db, cid, 1, text)
+    out = await fetch(db, mode=mode)
+    assert len(out) <= await get_state(db, "page_chars")
+    fields, refs = parse(out)
+    assert (refs, fields["left"]) == (["econ_x/1"], 0)
+    shown = post_lines(out)
+    tail = f" [cut, {len(text)}]"
+    limit = (await get_state(db, "mode_chars"))[mode]
+    assert shown.startswith(RICH_TITLE) and shown.endswith(tail)
+    assert len(shown.removesuffix(tail)) <= limit and text.startswith(shown.removesuffix(tail))
+
+
+async def test_rich_post_cut_to_a_small_page(db, small_pages):
+    await set_state(db, "page_chars", 800)
+    cid = await channel(db, "econ_x")
+    await post(db, cid, 1, long_rich_text())
+    out = await fetch(db, mode="full")
+    assert len(out) <= 800 and "[cut, " in out
+    assert post_lines(out).startswith(RICH_TITLE)
+    assert parse(out)[1] == ["econ_x/1"]
 
 
 async def test_mark_is_max_of_read_state_and_cursor(db):

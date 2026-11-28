@@ -32,7 +32,7 @@ from app.collector.joins import (
 from app.collector.tg import Tg
 from app.common.db import make_pool
 from app.common.state import get_state, set_state
-from tests.fakes import FakeClient, FakeClock, message, tg_channel
+from tests.fakes import FakeClient, FakeClock, message, rich, tg_channel
 
 pytestmark = pytest.mark.anyio
 
@@ -135,6 +135,19 @@ async def test_member_by_username_loads_history_without_join(pool):
     assert client.names[0] == "GetChannelsRequest"  # tg_id known: no lookup by name
     assert await one(pool, "SELECT count(*) FROM posts") == (4,)  # no duplicates
     assert await one(pool, "SELECT count(*) FROM read_state") == (0,)  # collected: marks kept
+
+
+async def test_history_of_new_channel_keeps_rich_posts(pool):
+    ch = await add(pool, "econ")
+    client = FakeClient(
+        {100: [message(100, 1, "post"), message(100, 2, "", rich_message=rich("long"))]}
+    )
+    Telegram(client, {"econ": 100}, members={100})
+
+    assert await run(client, pool) == {}
+    assert (await row(pool, ch))[4] == 2
+    texts = "SELECT array_agg(text ORDER BY msg_id) FROM posts WHERE channel_id = %s"
+    assert await one(pool, texts, (ch,)) == (["post", "long"],)
 
 
 async def test_join_limits_per_pass_and_per_day(pool):
