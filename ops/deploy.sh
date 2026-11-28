@@ -69,6 +69,9 @@ main() {
   else
     echo "postgres is not running (first deploy?): no dump"
   fi
+  # Back from the dump's 077: files git writes are copied into the image owned by root,
+  # and the app (uid 1000) must read them (a 600 file -> PermissionError in mcp/collector).
+  umask 022
 
   step "git pull"
   git pull --ff-only

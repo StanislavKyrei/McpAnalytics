@@ -20,6 +20,9 @@ RUN uv sync --locked --no-dev
 COPY . .
 # /session: mount point of the collector's `tgsession` volume; a new named volume copies this
 # owner and mode, so the collector (uid 1000) can write the session file.
-RUN useradd --uid 1000 --create-home app \
+# chmod: files come in owned by root with the host's mode; a checkout made under umask 077
+# (600 files) would be unreadable for uid 1000 (PermissionError on import).
+RUN chmod -R a+rX /app \
+    && useradd --uid 1000 --create-home app \
     && install -d -o 1000 -g 1000 -m 700 /session
 USER 1000

@@ -30,7 +30,7 @@ Source: concept «Доступ, безопасность, развёртыван
 - Run as `deploy` in `/srv/tg-reader` (`ops/deploy.sh`; the git mode is 755, fallback `bash ops/deploy.sh`). Steps, each stops the script on failure:
   1. secrets: `POSTGRES_PASSWORD`, `MCP_PATH_SECRET`, `MCP_TOKEN` read from `.env` (last line wins, quotes and CR stripped), length ≥ 32; values are never printed. Shell variables of the same names are unset first: compose prefers them over `.env`.
   2. dump: if `postgres` is running, `pg_dump -Fc` (inside the container, local socket) → `backups/predeploy-<UTC>.dump` (dir 700, file 600, written as `.part` then renamed); the last 5 pre-deploy dumps are kept. First deploy: no dump.
-  3. `git pull --ff-only`.
+  3. `git pull --ff-only` under `umask 022` (set right after the dump's 077: files git writes then are 600, root-owned in the image and unreadable for uid 1000 → `PermissionError`, the collector restarting; seen live 28.11.2026). The `prod` image also runs `chmod -R a+rX /app`, so a checkout made by hand under a strict umask still works.
   4. `docker compose up -d --build`, then `docker compose up -d --wait --wait-timeout 180` (healthy where a healthcheck exists, running otherwise); on timeout prints `docker compose ps` and exits 1.
   5. `docker image prune -f`: removes dangling images (the previous builds; N42); a failure only warns.
 - No `down`, no `-v` anywhere. The body runs inside `main()`, so a `git pull` that changes the script does not affect the running copy.
