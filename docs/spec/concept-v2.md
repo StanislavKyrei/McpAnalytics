@@ -89,7 +89,7 @@ Telegram ──► collector (Telethon) ──► postgres 18 ◄── mcp (MCP
 
 1. Если `now < flood_until` — пропуск прохода. Иначе клиент Telethon, если он отключён (первый проход или Telethon исчерпал свои переподключения после обрыва сети), подключается (`connect()`), затем проба авторизации: `GetUsersRequest` о самом аккаунте (чтение). Любая ошибка подключения или пробы, кроме долгого FloodWait, — проход провален: шаги 2–4 и пинг не выполняются, в `state.last_pass` пишется `fatal` (п. 5); долгий FloodWait — как в любом запросе (ниже).
 2. Каналы `archived`, где аккаунт ещё состоит, → `LeaveChannelRequest` по одному; затем каналы `new` и `joining` по id → шаги выше (с учётом лимитов).
-3. Каналы `active` → сообщения с id > `last_collected_id`, от старых к новым, upsert по (`channel_id`, `msg_id`), затем сдвиг `last_collected_id`. После сбоя проход продолжается с того же места.
+3. Каналы `active` → сообщения с id > `last_collected_id`, от старых к новым, upsert по (`channel_id`, `msg_id`), затем сдвиг `last_collected_id`. После сбоя проход продолжается с того же места. Затем отметки «прочитано» в Telegram: каналам, где аккаунт состоит (`active`, `paused`), у которых `read_until_id` читателя 1 впереди `channels.tg_read_id`, — `channels.ReadHistoryRequest(max_id = read_until_id)`, затем `tg_read_id` сдвигается (только вперёд). Сбой канала — ошибка в `last_pass`, `tg_read_id` прежний (повтор в следующем проходе), статус не меняется; каналы, упавшие при сборе в этом проходе, пропускаются.
 4. Раз в `state.recheck_hours` = 6: сначала проверка каналов `active` и `paused` пачками по 100 (username — прежний уходит в `old_usernames`, название, членство; аккаунт не в канале → `active` возвращается в `joining`, `paused` остаётся; канал закрыт → `error` «канал закрыт для аккаунта»), затем перепроверка постов каналов, оставшихся `active`, за 3 дня по id пачками по 100: новый текст → перезапись и `edited_at`; нет поста → `deleted_at` (текст остаётся); обновление `views` и `forwards`.
 5. Итог в `state.last_pass`: время, число новых постов, ошибки по каналам; у проваленного прохода — ещё `fatal` = имя класса ошибки подключения или пробы (новых постов 0, ошибок нет) и `net: true`, если это сетевая ошибка (`OSError`, `TimeoutError`, в т.ч. `ConnectionError`): Telegram недоступен, сессия цела. Пинг на `HEALTHCHECK_URL`, если задан и проход не провален.
 
@@ -104,7 +104,7 @@ Telegram ──► collector (Telethon) ──► postgres 18 ◄── mcp (MCP
 
 ### Записи в Telegram
 
-Ровно четыре: `JoinChannelRequest`, `CheckChatInviteRequest`, `ImportChatInviteRequest`, `LeaveChannelRequest`. Ошибки подписки сводятся к фиксированным текстам: «инвайт истёк или неверен», «заявка подана, ждём одобрения», «слишком много каналов», «канал закрыт для аккаунта», «дубль канала #<id>» (канал уже есть в базе строкой `<id>`), «прочее». Хэш инвайта не попадает ни в логи, ни в тексты ошибок.
+Ровно пять: `JoinChannelRequest`, `CheckChatInviteRequest`, `ImportChatInviteRequest`, `LeaveChannelRequest` и `channels.ReadHistoryRequest` — отметка «прочитано» (P8, «Цикл опроса» п. 3). Первые четыре — область вступлений (`join_flood_until`), отметка — как чтение (`flood_until`). Ошибки подписки сводятся к фиксированным текстам: «инвайт истёк или неверен», «заявка подана, ждём одобрения», «слишком много каналов», «канал закрыт для аккаунта», «дубль канала #<id>» (канал уже есть в базе строкой `<id>`), «прочее». Хэш инвайта не попадает ни в логи, ни в тексты ошибок.
 
 ## База данных
 
@@ -388,7 +388,7 @@ page 1 · 58 posts · 39 120 chars · left 154 · cursor=eyJlY29uX3giOjQ1MTJ9
 
 ### `mark_read`
 
-Двигает `read_until_id` только вперёд: либо до значений из `cursor` (курсор `fetch_new`; курсор `channel_posts` — `bad_cursor`), либо до последнего поста старше `before_date` (с необязательным `group`; `before_date` двигает отметки и считает посты только каналов `active` и `error`, как `status`). Если передан `digest` (текст обзора) — сохраняет его в `digests` с подписью `scope`: для части плана — «часть 1/3 · Экономика», иначе группа или `all`. Повтор безопасен. Ответ: `OK: 27 channels advanced, 212 posts marked read, digest #41 saved`.
+Двигает `read_until_id` только вперёд: либо до значений из `cursor` (курсор `fetch_new`; курсор `channel_posts` — `bad_cursor`), либо до последнего поста старше `before_date` (с необязательным `group`; `before_date` двигает отметки и считает посты только каналов `active` и `error`, как `status`). Если передан `digest` (текст обзора) — сохраняет его в `digests` с подписью `scope`: для части плана — «часть 1/3 · Экономика», иначе группа или `all`. Повтор безопасен. В Telegram отметку переносит коллектор в следующем проходе («Цикл опроса» п. 3); MCP в Telegram не пишет. Ответ: `OK: 27 channels advanced, 212 posts marked read, digest #41 saved`.
 
 ### `get_posts`, `channel_posts`, `search`
 

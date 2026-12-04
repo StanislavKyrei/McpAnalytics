@@ -16,7 +16,7 @@ from telethon.tl.functions.messages import (
 )
 from telethon.tl.types import InputChannel, InputPeerChannel, InputPeerEmpty
 
-from app.collector.tg import ALLOWED, WRITES, FloodStop, JoinFloodStop, NotAllowed, Tg
+from app.collector.tg import ALLOWED, JOIN_AREA, WRITES, FloodStop, JoinFloodStop, NotAllowed, Tg
 from app.common.db import make_pool
 from app.common.state import get_state, set_state
 from tests.fakes import FakeClient, FakeClock, message
@@ -180,7 +180,9 @@ def test_whitelist():
         "CheckChatInviteRequest",
         "ImportChatInviteRequest",
         "LeaveChannelRequest",
+        "ReadHistoryRequest",
     }
+    assert "ReadHistoryRequest" not in JOIN_AREA  # its long FloodWait stops the pass
     names = {"GetHistoryRequest"}
     for mod in pkgutil.iter_modules(functions.__path__):
         module = __import__(f"telethon.tl.functions.{mod.name}", fromlist=["_"])
