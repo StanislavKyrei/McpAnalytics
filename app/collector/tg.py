@@ -32,8 +32,8 @@ READS = frozenset(
         "GetUsersRequest",  # the session probe at the start of a pass (`poll.py` `run_pass`)
     }
 )
-# Exactly the four write calls of Hard rule 3. Adding one is not allowed.
-WRITES = frozenset(
+# Subscription writes: joins, invites, leaves.
+JOIN_WRITES = frozenset(
     {
         "JoinChannelRequest",
         "CheckChatInviteRequest",
@@ -41,9 +41,13 @@ WRITES = frozenset(
         "LeaveChannelRequest",
     }
 )
+# Exactly the five write calls of Hard rule 3: the four above and the read mark
+# (`channels.ReadHistoryRequest`, `readmarks.py`). Adding one is not allowed.
+WRITES = JOIN_WRITES | {"ReadHistoryRequest"}
 ALLOWED = READS | WRITES
 # A long FloodWait here pauses only these requests (`join_flood_until`); reads go on.
-JOIN_AREA = WRITES | {"ResolveUsernameRequest"}
+# A read mark is not here: its long FloodWait is `flood_until` like a read.
+JOIN_AREA = JOIN_WRITES | {"ResolveUsernameRequest"}
 
 
 class FloodStop(Exception):

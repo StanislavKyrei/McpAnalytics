@@ -7,7 +7,9 @@ fails the pass at once, `state.last_pass` gets `fatal` = the class name (plus `n
 network error: `OSError`, `TimeoutError`), no ping goes out (the healthcheck turns red); then
 `joins.process` (archived left, new joined); `active` channels -> messages with id >
 `last_collected_id`, oldest first, in batches of `batch_size`, each batch upserted and
-`last_collected_id` moved in one transaction (a failure resumes from there next pass). Then,
+`last_collected_id` moved in one transaction (a failure resumes from there next pass). Then
+`readmarks.sync`: the owner's read marks ahead of `channels.tg_read_id` go to Telegram
+(channels failed this pass skipped). Then,
 once per `recheck_hours`, `recheck.check_channels` (username, title, membership) and
 `recheck` of recent posts of channels still active. A failing channel gets its error on the
 row and in `state.last_pass`; the pass goes on. Any other recheck failure ->
@@ -32,7 +34,7 @@ from telethon.tl.functions.messages import GetHistoryRequest
 from telethon.tl.functions.users import GetUsersRequest
 from telethon.tl.types import InputPeerChannel, InputUserSelf
 
-from app.collector import recheck
+from app.collector import readmarks, recheck
 from app.collector.joins import CLOSED, process
 from app.collector.login import SESSION
 from app.collector.normalize import normalize
@@ -193,6 +195,7 @@ async def run_pass(
                 failed.add(row[0])
                 errors[row[4]] = await _fail(pool, row[0], e)
                 log.warning("channel %s failed: %s", row[4], errors[row[4]])
+        errors |= await readmarks.sync(tg, pool, failed)
         if start is not None:
             try:
                 began, changed = now(), 0
