@@ -17,7 +17,7 @@ Each folder's `CLAUDE.md` holds its files, contracts, traps and known issues.
 - `app/cli/` Python side of `ops/*.sh`, run in the `mcp` container: `import_channels.py`, `memory.py`, `guide.py` — `app/cli/CLAUDE.md`
 - `db/migrations/` — `db/migrations/CLAUDE.md` · `ops/` server bash scripts — `ops/CLAUDE.md` · `tests/` — `tests/CLAUDE.md`
 - `docs/` — `docs/CLAUDE.md`: `spec/` concept (requirements) · `requests/` task requests · `tasks/` plans + `STATUS.md` · `architecture/README.md` topics · `RECIPES.md` multi-module checklists · `audit/` problem registry · `CHECKLIST.md` the author's manual steps
-- `skill/` thin skill + claude.ai project instructions · `.claude/` commands `task`, `auto`, agents `implementer`, `checker` · root `Dockerfile`, `docker-compose.yml`, `Caddyfile`, `.github/workflows/ci.yml`
+- `skill/` thin skill + claude.ai project instructions · `.claude/` commands `task`, `auto`, agents `implementer`, `checker` · root `Dockerfile`, `docker-compose.yml`, `Caddyfile`, `LICENSE` (MIT), `.github/workflows/ci.yml`
 
 ## Project state
 - P1 code (items 1–5) is written and tested; P1 stopped at 1.10 (server and first deploy, the author's step): `docs/tasks/STATUS.md`, plan `docs/tasks/P1-mvp.md`.
@@ -27,6 +27,7 @@ Each folder's `CLAUDE.md` holds its files, contracts, traps and known issues.
 - P6 (rich Telegram posts as plain text, `ops/refetch.sh`; no migrations) is merged into `main` (`8310155`).
 - P7 (memory limits card 4500 / dossier 100 000, `remember` text dedup + `ref_limit`, `memory_read` `refs_only`, `status` `gaps`, `[photo]` labels in rich posts; migration `006_dossier_text_dedup.sql`) is done on branch `task/P7-memory-tuning`, not merged into `main`; STOP 6.5 (deploy, live check) is the author's. Changes per task: `CHANGELOG.md`.
 - P8 (read marks sent to Telegram: the collector marks channels read up to reader 1's `read_until_id` by `channels.ReadHistoryRequest`, the fifth write of Hard rule 3; migration `007_tg_read_marks.sql`, `channels.tg_read_id`) is done on branch `task/P8-tg-read-marks`, not merged into `main`.
+- P9 (public MIT license: `LICENSE`, `pyproject.toml` PEP 639, dependency licenses and pre-publication check in `docs/audit/licenses.md`; no code changes) is done on branch `task/P9-license`, not merged into `main`.
 - Nothing has run live: no deploy, no real Telegram, no claude.ai client, no `ops/*.sh` run; the registry marks what only a live check can confirm.
 - Known problems: `docs/audit/2026-11-26.md` (A1–A28, N1…), input of P3–P5; folder `CLAUDE.md` «Known issues» cite its IDs.
 - Docs and code disagree → the code is right; a new mismatch → the next `N<k>` row in the registry.

@@ -94,6 +94,10 @@ Telegram ──► collector (Telethon) ──► PostgreSQL 18 ◄── mcp (1
 
 Коротко: VPS с Docker → `ops/server-setup.sh` → `.env` по образцу `.env.example` → `ops/login.sh` (вход в Telegram) → `ops/import-channels.sh channels.csv` → `docker compose up -d` → подключить MCP-сервер в claude.ai. Пошагово — в `docs/CHECKLIST.md`.
 
+## Лицензия
+
+MIT, см. [LICENSE](LICENSE).
+
 ---
 
 Автор: Станислав Кирей. Python, FastAPI, TypeScript, React, PostgreSQL, Docker.
