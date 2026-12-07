@@ -13,6 +13,7 @@ Human and agent documents around the code: what to build (`spec/`, `requests/`),
 - `architecture/README.md` + topics `collector.md`, `database.md`, `mcp-tools.md`, `memory.md`, `guide.md`, `deploy.md` — what the code does not show in a minute (English). Updated by the subtask that changes the contract.
 - `RECIPES.md` — numbered checklists for changes across modules (English); `/task` spreads a recipe's places over subtasks, the implementer checks them.
 - `audit/2026-11-26.md` — registry of known problems (Russian): table `## Находки` with IDs A1–A28 from the audit and N1… found later, `## Группировка для P3`. P3 and folder `CLAUDE.md` «Known issues» cite these IDs.
+- `audit/licenses.md` — licenses of direct, dev dependencies and images with their source (`## Лицензии зависимостей`) and the pre-publication check of files and git history, values masked (`## Перед публикацией`), Russian; written in P9.
 - `CHECKLIST.md` — the author's manual steps (setup, server and deploy, collector start, claude.ai project, regular backups), Russian; `/auto` appends leftover steps to «Открытые шаги» at a plan's end.
 - `../CHANGELOG.md` (repo root) — what each task changed, newest first (Russian, started in P7).
 - `CLAUDE.md` — this file.
