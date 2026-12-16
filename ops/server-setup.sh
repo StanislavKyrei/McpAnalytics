@@ -24,6 +24,7 @@ step() { echo "==> $*"; }
 
 # --- preconditions ---------------------------------------------------------
 [ "$(id -u)" -eq 0 ] || die "run as root (or: sudo bash $0)"
+# shellcheck disable=SC1091 # system file of the server, not in the repo
 . /etc/os-release
 [ "${ID:-}" = ubuntu ] || die "Ubuntu LTS expected, found '${ID:-unknown}'"
 export DEBIAN_FRONTEND=noninteractive

@@ -30,4 +30,5 @@ docker compose exec -T postgres pg_dump -U "$DB_USER" -d "$DB_NAME" -Fc >"$dump.
 }
 mv "$dump.part" "$dump"
 echo "$dump ($(du -h "$dump" | cut -f1))"
+# shellcheck disable=SC2012 # own names <kind>-<UTC>.dump; ls -t gives the mtime order
 ls -1t "$BACKUP_DIR"/nightly-*.dump | tail -n +"$((BACKUP_KEEP + 1))" | xargs -r rm --

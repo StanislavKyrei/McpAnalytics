@@ -1,7 +1,7 @@
 # Task status
 
 Statuses: `waiting`, `in progress`, `stopped: <subtask> — <reason>`, `done`.
-A plan lives in `docs/tasks/<branch without task/>.md` and is removed when done (history in git). Commit = the merge into `main`, or the last commit of the plan.
+A plan lives in `docs/tasks/<branch without task/>.md` and is removed when done (history in git). A plan reaches `main` only through a PR with green CI (`static`, `test`, `smoke`); the author pushes, opens and merges it. Commit = the merge into `main`, or the last commit of the plan.
 The author's steps: `docs/CHECKLIST.md` «Открытые шаги».
 
 | Task | Branch | Status | Commit |
@@ -16,3 +16,4 @@ The author's steps: `docs/CHECKLIST.md` «Открытые шаги».
 | P8 — read marks sent to Telegram | task/P8-tg-read-marks | done | fa3205a |
 | P9 — public MIT license | task/P9-license | done | 149ef19 |
 | P10 — AGENTS.md, English agent docs, docs checked against the code | task/P10-agents-md | done | — |
+| P11 — git workflows, CI on PRs, smoke tests, deploy of a green main | task/P11-ci-workflows | stopped: 3.4 — author: PR with green checks, branch protection, deploy | — |

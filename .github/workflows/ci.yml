@@ -1,13 +1,47 @@
-# Tests, lint and the prod image build on every push. No secrets: the stack
-# runs on the compose defaults (`${VAR:-...}`), exactly as locally.
+# CI on PRs to main, pushes to main and by hand (workflow_dispatch). Job names
+# are the required checks of the main branch protection. static: ci/static.sh
+# (scripts, this workflow, the Caddyfile, the migration guard against BASE).
+# test: lint, pytest with coverage (summary in the run page). smoke:
+# ci/smoke.sh (the prod image build, the prod stack of BASE upgraded to HEAD,
+# health, migrations, Caddy access rules, no secrets in logs). No secrets in
+# GitHub: test runs on the compose defaults (`${VAR:-...}`), exactly as
+# locally; smoke makes fresh random ones per run. BASE = the commit to compare
+# with / upgrade from: PR base, or the previous main on a push (empty if none);
+# empty on dispatch.
 name: ci
 
-on: push
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  # Runs on main are never cancelled: the deploy gate needs them.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Static checks
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          base=${PR_BASE:-$PUSH_BEFORE}
+          # All zeros (new branch) or empty -> no BASE.
+          case $base in *[!0]*) ;; *) base= ;; esac
+          bash ci/static.sh "$base"
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -16,7 +50,24 @@ jobs:
         run: docker compose --profile dev up -d --build dev
       - name: Lint
         run: docker compose exec -T dev sh -c "ruff check . && ruff format --check ."
-      - name: Tests
-        run: docker compose exec -T dev pytest -q -n auto
-      - name: Build prod image
-        run: docker build --target prod -t tg-reader:ci .
+      - name: Tests with coverage
+        run: docker compose exec -T dev pytest -q -n auto --cov=app --cov-report=term:skip-covered
+      - name: Coverage summary
+        run: docker compose exec -T dev coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Prod stack smoke
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          base=${PR_BASE:-$PUSH_BEFORE}
+          # All zeros (new branch) or empty -> no BASE (clean start).
+          case $base in *[!0]*) ;; *) base= ;; esac
+          bash ci/smoke.sh "$base"

@@ -21,7 +21,7 @@ You are the project architect: analyse and plan, write no code. Task: $ARGUMENTS
 - Each code subtask has a «Sample» (function + its test, path and name) or «no sample». Tests sit with their logic (real PostgreSQL, Telegram faked, no network). Schema: a «tables + migration» subtask first.
 - Anything needing the author (domain, DNS, server SSH, deploy, Telegram login, claude.ai, real data) is a separate **STOP** subtask, late in the item; code before it runs on fakes; subtasks never touch secrets.
 - «Done when» refers to root `AGENTS.md` «Commands», not copies. No unnamed dependencies, no future-stage features (→ «Assumptions» / «Don't»). Keep it simple.
-- The last item ends with «Done when (whole plan)»; merging into `main` is the author's.
+- The last item ends with «Done when (whole plan)»; merging into `main` is the author's, through a PR with green CI.
 
 ## Plan template
 ```

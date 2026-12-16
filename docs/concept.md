@@ -19,7 +19,7 @@ Agreed 24.11.2026, kept current with the code since. The source of requirements:
 | Access | A token header if the account has «Request headers»; otherwise a secret in the path + only Anthropic addresses `160.79.104.0/21 153.61.208.0/20`. The secret is rotated on a leak |
 | DB | PostgreSQL 18, psycopg 3, own SQL migrations. Access from the PC through an SSH tunnel. Posts are kept forever; no semantic search. A tool call log |
 | Server | VPS: 1 vCPU, 2 GB RAM, 30 GB disk. The old system was removed without data transfer. «Collector alive» ping. Manual updates. Backup: 7 nightly dumps on the VPS + a weekly script pull to the PC |
-| Development | Public GitHub, MIT license. Code and agent docs in English; the reader-facing digest in Russian. Tests on real PostgreSQL, minimal CI, deploy by `git pull` + compose. Size: `app/` ~6 500 lines, `tests/` ~9 800 (Dec 2026) |
+| Development | Public GitHub, MIT license. Code and agent docs in English; the reader-facing digest in Russian. Tests on real PostgreSQL. CI on PRs and `main`: static checks, tests with coverage, prod stack smoke; `main` only through PRs; deploy only of a green `main` (`ops/deploy.sh`, compose). Size: `app/` ~6 500 lines, `tests/` ~9 800 (Dec 2026) |
 | Later | Publishing as a separate service. A memory web page. Memory export to Markdown is an SSH command |
 
 Two consequences to remember. The old system was removed without transfer, so history starts with 30 days per channel. And with no automatic copy off the VPS, memory is as safe as the dumps are regularly pulled; `status` shows the days since the last pull.
@@ -683,11 +683,11 @@ The server is called only from Anthropic's cloud (chat, Desktop, phone), so prot
 
 ### Deploy
 
-`ops/deploy.sh` on the server: DB dump → `git pull` → `docker compose up -d --build` → healthcheck wait. New tool descriptions show up in new chats.
+`ops/deploy.sh` on the server: secrets check → `git fetch` and CI gate (the upstream commit needs a green `ci` run on `main`; `--no-ci-check` skips it with a warning when GitHub is down) → DB dump → `git merge --ff-only` of the checked commit → `docker compose up -d --build` → healthcheck wait. New tool descriptions show up in new chats.
 
 ## Tests
 
-pytest against a real PostgreSQL 18 from docker compose (temporary test databases per run). Telegram is never called: the collector is tested on fake Telethon messages. CI on GitHub Actions: lint, tests and the image build on every push. Only what can break silently is tested:
+pytest against a real PostgreSQL 18 from docker compose (temporary test databases per run). Telegram is never called: the collector is tested on fake Telethon messages. CI on GitHub Actions on every PR to `main`, push to `main` and by hand: static checks (ops and CI scripts, the workflow, the Caddyfile, no edits of applied migrations), lint, tests with coverage, and a smoke of the prod stack (upgrade from the previous `main`, health, Caddy access rules, no secrets in logs). Only what can break silently is tested:
 
 - **Cursor and read mark**: posts arriving between `fetch_new` and `mark_read` are not lost; a repeated `mark_read` is safe; the mark never moves back; hidden duplicates and ads are covered by the cursor.
 - **Pages**: the 40 000-char budget and the 15-per-channel quota hold; `left` is exact; cuts at a sentence boundary; every post is shown exactly once across all pages.

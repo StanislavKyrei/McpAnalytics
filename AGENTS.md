@@ -15,9 +15,9 @@ Each folder's `AGENTS.md` holds its files, contracts, traps and known issues; `d
 - `app/collector/` Telethon wrapper, poll loop, joins, read marks in Telegram, recheck, ads, dedup, healthcheck, login
 - `app/mcp/` server (instructions, tool registration), call log, formatters, plan of parts, memory helpers, `guide.md`, `tools/` (11 tools + diagnostic `echo`, A27)
 - `app/cli/` Python side of `ops/*.sh`, run in the `mcp` container: `import_channels.py`, `memory.py`, `guide.py`, `refetch.py`
-- `db/migrations/` schema · `ops/` server bash scripts · `tests/` pytest
+- `db/migrations/` schema · `ops/` server bash scripts · `ci/` bash scripts CI runs, locally too (`static.sh [BASE]`, `smoke.sh [BASE]`) · `tests/` pytest
 - `docs/` (`docs/AGENTS.md`): `concept.md` requirements · `architecture/` topics · `RECIPES.md` multi-module checklists · `audit/known-issues.md` open problems · `tasks/` plans + `STATUS.md` · `CHECKLIST.md` the author's manual steps
-- `skill/` thin skill + claude.ai project instructions · `.claude/` commands `task`, `auto`, agents `implementer`, `checker` · root `Dockerfile`, `docker-compose.yml`, `Caddyfile`, `LICENSE` (MIT), `CHANGELOG.md`, `.github/workflows/ci.yml`
+- `skill/` thin skill + claude.ai project instructions · `.claude/` commands `task`, `auto`, agents `implementer`, `checker` · root `Dockerfile`, `docker-compose.yml`, `Caddyfile`, `LICENSE` (MIT), `CHANGELOG.md`, `.github/workflows/ci.yml` (PRs and pushes to `main`; jobs `static`, `test`)
 
 ## Project state
 - P1–P9 are merged into `main` and run live on the server (deploy, collector with a real Telegram session, the claude.ai connector). Task list: `docs/tasks/STATUS.md`; changes per task: `CHANGELOG.md`.
@@ -27,10 +27,12 @@ Each folder's `AGENTS.md` holds its files, contracts, traps and known issues; `d
 ## Commands
 No Python on the host. Tests and lint run in the `dev` service (profile `dev`, repo mounted at `/app`): `docker compose --profile dev up -d dev`.
 - Tests (`tests/AGENTS.md`): `docker compose exec -T dev pytest -q tests/test_x.py -k name`; all: `docker compose exec -T dev pytest -q -n auto`
+- Coverage (no threshold; `.coverage` is git- and docker-ignored): `docker compose exec -T dev pytest -q -n auto --cov=app --cov-report=term:skip-covered`
 - Lint: `docker compose exec -T dev sh -c "ruff check . && ruff format --check ."`
 - `docker compose up -d --build` (no profile locally: `postgres` + `mcp`; `collector`, `caddy` are profile `prod`, server only): after dependency changes and at an item's end. Dependency changes (`pyproject.toml`, `uv.lock`, `Dockerfile`) also `docker compose --profile dev up -d --build dev`. Stop: `docker compose down` (never `-v`).
 - Migrations apply on `mcp` start; by hand: `docker compose exec -T mcp python -m app.common.migrate`.
-- Ops script syntax (the only check): `MSYS_NO_PATHCONV=1 docker compose exec -T dev bash -n ops/<name>.sh`.
+- Static checks (`bash -n` + shellcheck of `ops/`, `ci/`; actionlint; Caddyfile; migration guard against BASE): `bash ci/static.sh origin/main`.
+- Prod stack smoke (project `tg-reader-smoke` only; builds the prod image, minutes; needs free ports 80, 443): `bash ci/smoke.sh origin/main`.
 - Git Bash on Windows: prefix `/app` paths with `MSYS_NO_PATHCONV=1`.
 
 ## Hard rules
@@ -62,7 +64,7 @@ No Python on the host. Tests and lint run in the `dev` service (profile `dev`, r
 4. A file over 400 lines → `grep -n`, then a range. History: `git log`, `CHANGELOG.md`.
 
 ## Done when
-Full suite and lint green; migrations apply on a clean DB; `git diff` checked against Hard rules and invariants. Report (in Russian): files, commands + last output line, simplifications, doubts, unchecked items.
+Full suite, lint and `bash ci/static.sh origin/main` green; migrations apply on a clean DB; `git diff` checked against Hard rules and invariants. Report (in Russian): files, commands + last output line, simplifications, doubts, unchecked items.
 
 ## Glossary
 post `пост` · digest `обзор` · card `карточка` · card head `шапка` · dossier `досье` · topic `тема` · entry `запись` · position shift `смена позиции` · forecast `прогноз` · outcome `исход` · side `сторона` · resonance `резонанс` · read mark `отметка «прочитано»`

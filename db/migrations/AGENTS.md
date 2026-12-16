@@ -19,7 +19,7 @@ The only place the schema changes (Hard rule 7). Plain SQL, one file per change;
 - Hard rule 5 in the DB: `dossier` `CHECK` (a channel row other than `summary` needs `post_id`) and `dossier_post_channel_fk`, `forecasts_post_channel_fk` (the post is of that channel; `_global` skips it). Hard rule 6: `read_state_forward_trg` keeps `read_until_id` at `GREATEST(OLD, NEW)`, silently. Hard rule 9: time columns are `timestamptz`; `date` columns hold days in `state.timezone`.
 
 ## Traps
-- Never edit an applied file: the runner stores no checksum, so the server keeps the old schema while tests run the edited one. Comments too: the `005` comment naming `dedup.py _norm` is stale and stays (N47).
+- Never edit an applied file: the runner stores no checksum, so the server keeps the old schema while tests run the edited one. Comments too: the `005` comment naming `dedup.py _norm` is stale and stays (N47). Guard: `bash ci/static.sh <BASE>` (CI passes the PR base / previous `main`) fails on any `.sql` here deleted, modified, renamed or retyped since BASE, and on an added file not named `NNN_name.sql` or numbered ≤ the highest at BASE.
 - No `BEGIN`/`COMMIT` in a file (plpgsql `BEGIN … END` inside `$$` is fine); `CREATE INDEX CONCURRENTLY` cannot run in the runner's transaction, a plain `CREATE INDEX` blocks writes while it builds.
 - A file not named `NNN_name.sql` is silently skipped; a duplicate number raises `ValueError`.
 - Test fixtures must obey 005: a closed forecast needs `closed_at`, a channel's dossier row or forecast a post of that channel.
