@@ -4,6 +4,7 @@ Keep the table below current: the `/auto` checker and the implementer pick test 
 
 ## Fixtures (`tests/conftest.py`)
 - Run in the `dev` service (root `AGENTS.md` «Commands»); it sets `TEST_ADMIN_URL` and `PYTEST_XDIST_AUTO_NUM_WORKERS=4` (postgres `max_connections=20`).
+- Coverage: `pytest-cov` (dev group); `--cov=app --cov-report=term:skip-covered` prints a `TOTAL` line; no threshold; the data file `.coverage` lands in the repo root, git- and docker-ignored.
 - Per process / xdist worker a template DB migrated once from `db/migrations/` (never a hand-written schema) and clones of it; the working DB is never touched; temp DBs are dropped `WITH (FORCE)`.
 - `db`: an `AsyncConnection` in one transaction, rolled back after the test. Async tests: `pytestmark = pytest.mark.anyio` (no pytest-asyncio).
 - `db_commit`: the URL of a fresh clone, for code that commits, opens its own pool or uses `LISTEN/NOTIFY`.
@@ -22,7 +23,7 @@ Keep the table below current: the `/auto` checker and the implementer pick test 
 | `app/mcp/tools/` reading | `status.py` → `test_status.py`; `fetch_new.py` → `test_fetch_new.py`; `mark_read.py` → `test_mark_read.py`; `posts.py` → `test_posts.py`; `search.py` → `test_search.py`; `channels.py` → `test_channels_tool.py`; `guide.py` → `test_guide.py` |
 | `app/mcp/` memory | `memory_common.py` → `test_memory_common.py`; `tools/memory_read.py` → `test_memory_read.py`; `tools/remember.py` → `test_remember.py`; `tools/memory_rewrite.py` → `test_memory_rewrite.py` |
 | `app/cli/` | `import_channels.py` → `test_import_channels.py`; `memory.py` → `test_cli_memory.py`; `guide.py` → `test_guide.py`; `refetch.py` → `test_cli_refetch.py` |
-| no tests | `app/mcp/__main__.py`, `ops/`, `Caddyfile`, docs |
+| no tests | `app/mcp/__main__.py`, `ops/`, `ci/`, `Caddyfile` (checked by `ci/static.sh`, `ci/smoke.sh`), docs |
 
 ## Fakes and samples
 - Telethon: `tests/fakes.py` `FakeClient` (used by `test_tg.py`, `test_poll.py`, `test_joins.py`, `test_recheck.py`, `test_readmarks.py`, `test_normalize.py`, `test_cli_refetch.py`, `test_posts.py` for rich posts). It answers `GetHistoryRequest` (Telegram order, newest first), `channels.GetMessagesRequest` (missing ids as `MessageEmpty`), `GetChannelsRequest` (from `client.channels`), the session probe `users.GetUsersRequest`, `ReadHistoryRequest`; other requests need `client.handlers["XRequest"] = fn`. Floods: `client.floods`, `client.floods_by`; link failures: `disconnect_after`, `connect_fails`; every call is logged in `client.calls`. The docstrings of `fakes.py` hold the details.
@@ -38,10 +39,10 @@ Keep the table below current: the `/auto` checker and the implementer pick test 
 - The whitelist guard sees only `*Request` names; Telethon client methods would pass it.
 
 ## Not covered
-Real Telegram semantics (only `FakeClient`), Caddy matchers (manual `caddy validate`), speed on real volume and server-side generic plans, `ops/*.sh` (`bash -n` only), the claude.ai client. CI (`.github/workflows/ci.yml`) runs lint, this suite and the prod image build.
+Real Telegram semantics (only `FakeClient`), speed on real volume and server-side generic plans, `ops/*.sh` (`bash -n` and shellcheck only), the claude.ai client. Caddy matchers and the prod stack are checked outside pytest by `ci/smoke.sh`. CI (`.github/workflows/ci.yml`): job `static` (`ci/static.sh`), job `test` (lint, this suite with coverage), job `smoke` (`ci/smoke.sh`).
 
 ## Known issues
 - A2 collector paging semantics defined only by the fake.
-- A22 ops scripts checked only by `bash -n`.
-- A24 no real Telegram, Caddy matcher, volume or client tests.
+- A22 ops scripts checked only by `bash -n` and shellcheck.
+- A24 no real Telegram, volume or client tests (Caddy matchers: `ci/smoke.sh`).
 - A27 `echo` is part of the tool set the tests fix.

@@ -16,7 +16,9 @@
       "Bash(git log*)",
       "Bash(git add *)",
       "Bash(git commit *)",
-      "Bash(git switch *)"
+      "Bash(git switch *)",
+      "Bash(bash ci/static.sh*)",
+      "Bash(bash ci/smoke.sh*)"
     ],
     "deny": [
       "Read(./.env)",

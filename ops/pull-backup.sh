@@ -24,9 +24,11 @@ step() { echo "==> $*"; }
 umask 077
 
 step "newest dump on $HOST"
+# shellcheck disable=SC2029 # REMOTE_DIR, remote, DB_* expand here on purpose (fixed or checked values)
 remote=$(ssh "$HOST" "ls -1t $REMOTE_DIR/backups/*.dump 2>/dev/null | head -n 1")
 [[ $remote =~ ^$REMOTE_DIR/backups/[a-z]+-[0-9]{8}T[0-9]{6}Z\.dump$ ]] ||
   die "no dump in $REMOTE_DIR/backups; check the backup.sh cron line on the server"
+# shellcheck disable=SC2029 # REMOTE_DIR, remote, DB_* expand here on purpose (fixed or checked values)
 info=$(ssh "$HOST" "stat -c %Y '$remote' | tr '\n' ' ' && sha256sum '$remote'")
 read -r mtime sum _ <<<"$info"
 age_h=$((($(date +%s) - mtime) / 3600))
@@ -37,6 +39,7 @@ echo "$remote (${age_h}h old)"
 step "download to $LOCAL_DIR"
 install -d -m 700 "$LOCAL_DIR"
 local_file="$LOCAL_DIR/$(basename "$remote")"
+# shellcheck disable=SC2029 # REMOTE_DIR, remote, DB_* expand here on purpose (fixed or checked values)
 ssh "$HOST" "cat '$remote'" >"$local_file.part" || {
   rm -f "$local_file.part"
   die "download failed"
@@ -49,6 +52,7 @@ mv "$local_file.part" "$local_file"
 echo "$local_file ($(du -h "$local_file" | cut -f1))"
 
 step "state.backup_pulled_at"
+# shellcheck disable=SC2029 # REMOTE_DIR, remote, DB_* expand here on purpose (fixed or checked values)
 ssh "$HOST" "cd $REMOTE_DIR && docker compose exec -T postgres psql -X -q -v ON_ERROR_STOP=1 -U $DB_USER -d $DB_NAME" <<'SQL'
 INSERT INTO state (key, value)
 VALUES ('backup_pulled_at',

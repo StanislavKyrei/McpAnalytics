@@ -4,9 +4,9 @@
 Server setup, deploy, backups, restore, secret rotation, Telegram login and thin wrappers over `app/cli/`. The dangerous actions MCP must not do (Hard rule 4) live here. No Python logic: anything worth testing goes to `app/cli/`. Details: `docs/architecture/deploy.md`; the author's steps: `docs/CHECKLIST.md`.
 
 ## Files
-The header comment of each script is its usage doc. No tests: `bash -n` is the only check here (A22).
+The header comment of each script is its usage doc. No tests: `bash -n` and shellcheck (`bash ci/static.sh`) are the only checks here (A22).
 - `server-setup.sh` — VPS, root, once (re-run `sudo bash` as `deploy`): user `deploy` uid 1000, swap, Docker, ufw, `/srv/tg-reader`, sshd hardening last. Git mode 644; the others 755.
-- `deploy.sh` — server, `deploy`: secret lengths, pre-deploy dump (keeps 5), `git pull --ff-only`, `up -d --build`, `--wait`, `docker image prune -f`.
+- `deploy.sh [--no-ci-check]` — server, `deploy`: secret lengths, `git fetch` + CI gate (`@{u}` needs a successful `ci` push run, GitHub API; `--no-ci-check` skips it with a `WARNING:`), pre-deploy dump (keeps 5), `git merge --ff-only <checked sha>`, `up -d --build`, `--wait`, `docker image prune -f`.
 - `backup.sh` — host cron as `deploy`: `backups/nightly-*` (keeps 7).
 - `pull-backup.sh deploy@<server>` — PC, WSL: newest dump → `$TG_READER_BACKUP_DIR`, then `state.backup_pulled_at` via `psql` over SSH.
 - `restore.sh <dump> [db]` — default DB `tg_restore_check`; `tgreader` stops `collector`, `mcp` first.
@@ -25,18 +25,19 @@ The header comment of each script is its usage doc. No tests: `bash -n` is the o
 
 ## Traps
 - Shell variables override `.env` in compose: `deploy.sh`, `rotate-secret.sh` `unset` the secrets first.
-- `deploy.sh` runs inside `main`: `git pull` may rewrite the file while bash reads it.
+- `deploy.sh` runs inside `main`: `git merge` may rewrite the file while bash reads it.
+- `deploy.sh` gate: `<owner>/<repo>` comes from the `origin` URL (https or ssh GitHub form only); the merged commit is the checked `sha`, not a fresh `@{u}`; `total_count` is grepped (no `jq` on the server).
 - `import-channels.sh`, `guide.sh set` `realpath` the host file before `cd`, then pipe it into `docker compose exec -T mcp`; `memory.sh export` writes `/tmp/memory-md` in the container, then `docker compose cp`.
 - `login.sh` `run` also starts `postgres` and `mcp`; `start` needs an existing container, so before the first deploy it only warns.
 - `server-setup.sh` lockout guards: the `deploy` key is verified before sudo, ufw and sshd; the sshd drop-in is removed if `sshd -t` fails.
 
 ## How to change
-- Shape sample: `rotate-secret.sh` (`set -euo pipefail`, `APP_DIR`, `die`, `step`). Check: `MSYS_NO_PATHCONV=1 docker compose exec -T dev bash -n ops/<name>.sh`.
+- Shape sample: `rotate-secret.sh` (`set -euo pipefail`, `APP_DIR`, `die`, `step`). Check: `bash ci/static.sh` (`bash -n` + shellcheck of `ops/*.sh`, `ci/*.sh`); a finding is fixed without behaviour change or disabled on its line: `# shellcheck disable=SCnnnn # <why>`.
 - Logic → `app/cli/` with a test (sample `app/cli/guide.py` `main` + `tests/test_guide.py` `test_main_prints_class_name_only`).
 - Update the script header and `docs/architecture/deploy.md`; `Caddyfile` → `deploy.md` «Checking the Caddyfile».
 
 ## Known issues
 - A18 the reason to rotate (foreign calls) is invisible in `tool_calls`.
-- A22 scripts have no tests, only `bash -n`.
+- A22 scripts have no tests, only `bash -n` and shellcheck in CI; `restore.sh`, `server-setup.sh` checked live only.
 - A23 external MCP monitor is a manual step; no cleanup of `tool_calls`, `digests`.
-- A24 `Caddyfile` checked only by `caddy validate`, not in CI.
+- A24 Caddy matchers are checked by `ci/smoke.sh` (CI job `smoke`), not by pytest.
