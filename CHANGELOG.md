@@ -2,6 +2,17 @@
 
 Что менялось по заданиям. Подробности — планы в истории git (`git log -- docs/tasks`), ручные шаги автора — `docs/CHECKLIST.md`.
 
+## P11 — 2026-12-17
+
+CI на PR и `main`, smoke prod-стека, деплой только зелёного `main`. Слито в `main` (`b11bf7c`, PR #2).
+
+- **CI** (`.github/workflows/ci.yml`): PR в `main`, push в `main`, вручную; джобы `static`, `test`, `smoke` — обязательные проверки защиты `main`. Секретов в GitHub нет.
+- **`ci/static.sh [BASE]`:** `bash -n` и shellcheck скриптов `ops/` и `ci/`, actionlint, `caddy validate` и `caddy fmt`, защита миграций (Hard rule 7). Находки shellcheck в `ops/` подавлены с причиной, поведение не менялось.
+- **`ci/smoke.sh [BASE]`:** полный prod-стек в проекте `tg-reader-smoke` — сначала BASE, затем HEAD на тех же томах; здоровье, миграции, все маршруты Caddy, `ALLOWED_IPS`, короткий токен (A20), нет секретов в логах.
+- **Тесты с покрытием:** `pytest-cov` в dev-группе, без порога; сводка на странице прогона.
+- **`ops/deploy.sh`:** деплоит `@{u}` только при зелёном `ci` на `main` (открытый API GitHub, без токена), затем `git merge --ff-only`; `--no-ci-check` — на случай недоступного GitHub.
+- **Процесс:** шаблон PR, `/auto` и `/task` — выпуск через PR с зелёным CI; CHECKLIST «Выпуск изменений»; A22, A24 в реестре сужены.
+
 ## P10 — 2026-12-16
 
 Инструкции для агентов: `AGENTS.md` вместо `CLAUDE.md`, всё для агентов на английском, документы сверены с кодом. Ветка `task/P10-agents-md`.

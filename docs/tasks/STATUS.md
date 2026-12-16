@@ -16,4 +16,4 @@ The author's steps: `docs/CHECKLIST.md` «Открытые шаги».
 | P8 — read marks sent to Telegram | task/P8-tg-read-marks | done | fa3205a |
 | P9 — public MIT license | task/P9-license | done | 149ef19 |
 | P10 — AGENTS.md, English agent docs, docs checked against the code | task/P10-agents-md | done | — |
-| P11 — git workflows, CI on PRs, smoke tests, deploy of a green main | task/P11-ci-workflows | stopped: 3.4 — author: PR with green checks, branch protection, deploy | — |
+| P11 — git workflows, CI on PRs, smoke tests, deploy of a green main | task/P11-ci-workflows | done | b11bf7c |
