@@ -1,4 +1,4 @@
-"""Telethon message -> `Post`: the fields the concept «Что сохраняется» keeps, nothing else.
+"""Telethon message -> `Post`: the fields kept by the concept «What is stored and how it is marked».
 
 Service messages, empty slots and posts with neither text nor media give `None` (not stored);
 a blank `Message` is logged with its field names (never texts). Rich posts (`rich_message`)

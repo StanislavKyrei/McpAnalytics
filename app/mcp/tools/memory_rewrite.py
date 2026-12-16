@@ -1,5 +1,5 @@
 """`memory_rewrite`: replace a channel's card whole or fold a dossier topic into a summary
-(concept «MCP-сервер» → «`memory_rewrite`», «Память» → «Шаблон карточки», «Сжатие»).
+(concept «MCP server» → «`memory_rewrite`», «Memory» → «Card template», «Compaction»).
 
     OK: card saved · econ_x · v1
     OK: card saved · econ_x · v8 · lost refs: econ_x/4100, econ_x/4400

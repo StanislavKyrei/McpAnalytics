@@ -1,4 +1,4 @@
-"""`status`: the first call of every reading (concept «MCP-сервер» → «`status`»).
+"""`status`: the first call of every reading (concept «MCP server» → «`status`»).
 
     now 2026-11-25 09:12 · last pass 09:00 (ok, 41 new) · flood: none · backup pulled 5 days ago
     joins: 3 queued · 2 to identify · 4/15 in 24 h · join flood: none
@@ -37,7 +37,7 @@ from app.mcp.formatters import QUOTE, SEP, cut, post_text, spaced
 from app.mcp.parts import plan_lines
 
 READER = 1
-# Concept «Риски»: weekly pulls; status reminds when the last one is older than this.
+# Concept «Backup»: weekly pulls; status reminds when the last one is older than this.
 BACKUP_REMIND_DAYS = 7
 
 NAME = "COALESCE(c.username, c.title, '#' || c.id)"

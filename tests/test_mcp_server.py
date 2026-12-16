@@ -9,13 +9,13 @@ from starlette.testclient import TestClient
 from app.mcp import server
 from app.mcp.server import INSTRUCTIONS, build_app, mcp
 
-CONCEPT = Path(__file__).resolve().parents[1] / "docs" / "spec" / "concept-v2.md"
+CONCEPT = Path(__file__).resolve().parents[1] / "docs" / "concept.md"
 
 
 def test_instructions_match_concept():
-    """`instructions` is the concept block «Инструкции сервера» verbatim."""
+    """`instructions` is the concept block «Server instructions» verbatim."""
     text = CONCEPT.read_text(encoding="utf-8")
-    block = re.search(r"\*\*Инструкции сервера\*\*.*?```text\n(.*?)\n```", text, re.S)
+    block = re.search(r"\*\*Server instructions\*\*.*?```text\n(.*?)\n```", text, re.S)
     assert block is not None
     assert INSTRUCTIONS == block.group(1)
     assert mcp.instructions == INSTRUCTIONS

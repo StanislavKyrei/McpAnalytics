@@ -1,4 +1,4 @@
-"""Post refs and channel names on tool input (concept «MCP-сервер» -> «Общие правила»).
+"""Post refs and channel names on tool input (concept «MCP server» -> «General rules»).
 
 A ref is the path of the post link (link = `https://t.me/` + ref): `econ_x/4512`, or
 `c/<tg_id>/45` for a channel without a username. A username the channel had before

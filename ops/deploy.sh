@@ -14,7 +14,7 @@ ENV_FILE=.env
 SECRETS="POSTGRES_PASSWORD MCP_PATH_SECRET MCP_TOKEN"
 SECRET_MIN=32
 BACKUP_DIR=backups
-BACKUP_KEEP=5 # pre-deploy dumps kept; nightly dumps (item 2) are separate
+BACKUP_KEEP=5 # pre-deploy dumps kept; nightly dumps (ops/backup.sh, host cron) are separate
 DB_USER=tgreader
 DB_NAME=tgreader
 WAIT_TIMEOUT_S=180
@@ -45,7 +45,7 @@ main() {
   unset $SECRETS
 
   step "secrets in $ENV_FILE"
-  [ -f "$ENV_FILE" ] || die "$APP_DIR/$ENV_FILE not found; create it (docs/CHECKLIST.md, item 1)"
+  [ -f "$ENV_FILE" ] || die "$APP_DIR/$ENV_FILE not found; create it (docs/CHECKLIST.md, server and first deploy)"
   local name value
   for name in $SECRETS; do
     value=$(env_value "$name")

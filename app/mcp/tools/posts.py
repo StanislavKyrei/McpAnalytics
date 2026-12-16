@@ -1,4 +1,4 @@
-"""`get_posts` and `channel_posts` (concept «MCP-сервер» → «`get_posts`, `channel_posts`, …»).
+"""`get_posts` and `channel_posts` (concept «MCP server» → «`get_posts`, `channel_posts`, …»).
 
 `get_posts(refs)`: each asked post in full, in the order asked (an album once, all its parts):
 
@@ -34,7 +34,7 @@ from app.mcp.formatters import Page, media_of, post_block, post_head, post_text
 from app.mcp.tools.fetch_new import _block, _Channel, _info, _links, _Post
 from app.mcp.tools.status import NAME, POST_KEY
 
-REFS_MAX = 20  # concept «Инструменты»: `refs` (1–20)
+REFS_MAX = 20  # concept «Tools»: `refs` (1–20)
 # No post block is shorter, so a page holds at most `page_chars // MIN_BLOCK` posts.
 MIN_BLOCK = len("[x/1] 11-24 14:05\n")
 

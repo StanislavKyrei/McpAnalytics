@@ -1,4 +1,4 @@
-"""`guide`: the rules for Claude by section (concept «Правила, скил и сценарии»).
+"""`guide`: the rules for Claude by section (concept «Rules, skill and scenarios»).
 
 Source: `state.guide` if set (`ops/guide.sh set`), else the file `app/mcp/guide.md`. A section
 starts with a line `## <name>` and runs to the next one; the answer keeps that line.

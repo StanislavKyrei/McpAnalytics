@@ -1,5 +1,6 @@
 # MCP entry point. Env (from .env via docker-compose.yml): MCP_DOMAIN, ALLOWED_IPS
-# (space-separated CIDRs), MCP_PATH_SECRET and MCP_TOKEN (32+ chars, checked by ops/deploy.sh).
+# (space-separated CIDRs), MCP_PATH_SECRET and MCP_TOKEN (32+ chars, checked by ops/deploy.sh
+# and by the caddy entrypoint in docker-compose.yml).
 # Only requests from ALLOWED_IPS that carry a secret reach mcp; everything else gets 404.
 # Request paths (may hold the secret) and Authorization never reach the logs.
 {

@@ -1,4 +1,4 @@
-"""`mark_read`: move the read marks forward and save the digest (concept «MCP-сервер» →
+"""`mark_read`: move the read marks forward and save the digest (concept «MCP server» →
 «`mark_read`»).
 
     OK: 27 channels advanced, 212 posts marked read, digest #41 saved

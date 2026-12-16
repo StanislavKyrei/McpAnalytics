@@ -1,4 +1,4 @@
-"""`search`: posts by words (concept «MCP-сервер» → «`get_posts`, `channel_posts`, `search`»).
+"""`search`: posts by words (concept «MCP server» → «`get_posts`, `channel_posts`, `search`»).
 
     found 57 · shown 1–20 · left 37 · next offset=20
     [econ_x/4512] 2026-11-24 14:05

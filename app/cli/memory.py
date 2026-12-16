@@ -1,5 +1,5 @@
 """Memory rollback and export: `python -m app.cli.memory <command> …` (`ops/memory.sh`;
-concept «Память» → «Откат и экспорт»).
+concept «Memory» → «Rollback and export»).
 
     card-history <channel>          versions of a card, newest first (`_global` = common memory)
     card-restore <channel> <v>      make version v current again as a new version; the

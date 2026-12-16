@@ -1,4 +1,4 @@
-"""Recheck (concept «Цикл опроса» step 4): edits, deletions, views and forwards of recent posts.
+"""Recheck (concept «Poll loop» step 4): edits, deletions, views and forwards of recent posts.
 
 Due once per `state.recheck_hours` (by `state.last_recheck_at`). For each active channel the
 not deleted posts of the last `recheck_days` are asked by id, `batch_size` per request

@@ -1,4 +1,4 @@
-"""Read marks in Telegram (concept «Цикл опроса» step 3): the owner's read mark goes to Telegram.
+"""Read marks in Telegram (concept «Poll loop» step 3): the owner's read mark goes to Telegram.
 
 A pass step after collect: each channel the account is in (`member`, `active`/`paused`) whose
 `read_state.read_until_id` of reader 1 is above `channels.tg_read_id` gets one

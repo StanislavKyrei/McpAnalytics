@@ -83,16 +83,17 @@ Telegram ──► collector (Telethon) ──► PostgreSQL 18 ◄── mcp (1
 
 ## Процесс разработки
 
-Проект от первой концепции до рабочей системы сделан за 10 дней (24 ноября – 4 декабря 2026, этапы P1–P8) в связке с Claude Code:
+Проект от первой концепции до рабочей системы сделан за 10 дней (24 ноября – 4 декабря 2026, этапы P1–P8; P9 — лицензия, P10 — инструкции агентов) в связке с Claude Code:
 
-- концепция в `docs/spec/concept-v2.md`: все решения с обоснованием, принятые до начала кода;
+- концепция в `docs/concept.md`: все решения с обоснованием, принятые до начала кода;
+- инструкции для агентов — `AGENTS.md` в корне и в каждой папке (на английском): карта, жёсткие правила, контракты и ловушки модуля; подробности — `docs/architecture/`, чек-листы изменений — `docs/RECIPES.md`;
 - `/task` на сильной модели пишет план и создаёт ветку, `/auto` выполняет подзадачи субагентами с проверкой и коммитом;
 - внешние ревью кода с реестром проблем (`docs/audit/`) и отдельными этапами исправлений;
 - `CHANGELOG.md` по этапам и `docs/CHECKLIST.md` с шагами, которые делает человек.
 
 ## Запуск
 
-Коротко: VPS с Docker → `ops/server-setup.sh` → `.env` по образцу `.env.example` → `ops/login.sh` (вход в Telegram) → `ops/import-channels.sh channels.csv` → `docker compose up -d` → подключить MCP-сервер в claude.ai. Пошагово — в `docs/CHECKLIST.md`.
+Коротко: VPS → `ops/server-setup.sh` → клон в `/srv/tg-reader` → `.env` по образцу `.env.example` → `ops/deploy.sh` → `ops/login.sh` (вход в Telegram) → `ops/import-channels.sh channels.csv` → подключить MCP-сервер в claude.ai. Пошагово — в `docs/CHECKLIST.md`.
 
 ## Лицензия
 

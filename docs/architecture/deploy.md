@@ -1,6 +1,6 @@
 # Access and deployment
 
-Source: concept «Доступ, безопасность, развёртывание». On a mismatch the code (`Caddyfile`, `docker-compose.yml`, `ops/`) is right; fix this topic in the same subtask. `A<n>`/`N<n>` = row of the problem registry `docs/audit/2026-11-26.md`. Script table: `ops/CLAUDE.md`; no `ops/*.sh` has run live, all are checked by `bash -n` only (A22).
+Source: concept «Access, security, deployment». On a mismatch the code (`Caddyfile`, `docker-compose.yml`, `ops/`) is right; fix this topic in the same change. `A<n>`/`N<n>` = a row of `docs/audit/known-issues.md`. Script table: `ops/AGENTS.md`; the scripts have no tests, only `bash -n` by hand (A22).
 
 ## Access to MCP (`Caddyfile`)
 - One site `{$MCP_DOMAIN}`; Caddy gets and renews the TLS certificate itself (state in the `caddydata` volume) and redirects HTTP to HTTPS.
@@ -9,7 +9,7 @@ Source: concept «Доступ, безопасность, развёртыван
   - header secret: `/mcp` with `Authorization: Bearer <MCP_TOKEN>` (exact match) → `mcp:8000/mcp`.
 - Everything else, including a wrong IP, a wrong secret, `/healthz` and `/`, gets the same empty `404`.
 - Each IP check sits inside the named matcher of its route (not a separate `handle`): the Caddyfile sorts `handle` blocks by path length, so a standalone deny block would run after the path-secret block.
-- Both ways stay; P1 1.12 keeps one after the claude.ai acceptance 1.11, not done yet (A1).
+- Both ways stay until the live answer-size measurement picks one (A1); then the other route, its secret and its `.env` name go.
 - Caddy's path matcher ignores case: a mixed-case path secret loses entropy; `openssl rand -hex 24` (lowercase hex) does not.
 - An empty `MCP_PATH_SECRET` would open `//mcp`; `ops/deploy.sh` refuses to run (before dump, pull or build) if `POSTGRES_PASSWORD`, `MCP_PATH_SECRET` or `MCP_TOKEN` in `.env` is shorter than 32 characters (an empty `POSTGRES_PASSWORD` would make compose silently use `local-only`). The `caddy` service checks its two secrets itself on every start (`entrypoint`, «Compose services»), so `restore.sh`, `rotate-secret.sh` and a manual `docker compose up` cannot start Caddy with a short `MCP_PATH_SECRET` or `MCP_TOKEN` (A20); `POSTGRES_PASSWORD` is checked only by `deploy.sh`.
 
@@ -18,7 +18,7 @@ Source: concept «Доступ, безопасность, развёртыван
 - The app has no access log (`access_log=False`, see `mcp-tools.md`). Who called what is in `tool_calls`.
 
 ## Server (`ops/server-setup.sh`)
-- Ubuntu LTS, run once as root (re-run: `sudo bash` as `deploy`; idempotent). The author's steps: `docs/CHECKLIST.md` «Пункт 1».
+- Ubuntu LTS, run once as root (re-run: `sudo bash` as `deploy`; idempotent). The author's steps: `docs/CHECKLIST.md` «Сервер и первый деплой».
 - User `deploy` (uid 1000 = the prod image user), locked password, keys copied from `/root/.ssh/authorized_keys` (only `type base64`; options such as a provider's `command="…"` and comments are dropped), passwordless `sudo` (the only root access afterwards; the `docker` group is root-equivalent anyway), member of `docker`.
 - Swap: `/swapfile` 2 GB in `/etc/fstab`, skipped if ≥ ~1.8 GiB swap is already active.
 - Docker Engine + compose and buildx plugins from Docker's apt repository (versions not pinned; updates are manual).
@@ -37,7 +37,7 @@ Source: concept «Доступ, безопасность, развёртыван
 - `backups/` is in `.gitignore`.
 
 ## Refetch (`ops/refetch.sh DAYS`)
-- Run once as `deploy` after the P6 deploy (rich posts are read from then on): `DAYS` = days since July 2026, when the skipped rich posts began. Wraps `docker compose exec -T mcp python -m app.cli.refetch DAYS`: `last_collected_id` of `active` channels moves back to before the window, one transaction, then `NOTIFY` wakes the collector; the next pass loads the window again (no duplicates). Read marks stay: posts at or below a channel's mark come back as read. Then wait for the pass and check `status`. Details: `collector.md` «Refetch», `app/cli/CLAUDE.md`.
+- Run as `deploy` when stored posts must be loaded again, e.g. after the P6 deploy (rich posts read from then on; `DAYS` = days since July 2026, when the skipped rich posts began). Safe to repeat. Wraps `docker compose exec -T mcp python -m app.cli.refetch DAYS`: `last_collected_id` of `active` channels moves back to before the window, one transaction, then `NOTIFY` wakes the collector; the next pass loads the window again (no duplicates). Read marks stay: posts at or below a channel's mark come back as read. Then wait for the pass and check `status`. Details: `collector.md` «Refetch», `app/cli/AGENTS.md`.
 
 ## Backups (`ops/backup.sh`, `ops/pull-backup.sh`, `ops/restore.sh`)
 - `backup.sh`: host cron as `deploy`, e.g. `30 2 * * * /srv/tg-reader/ops/backup.sh >>"$HOME/backup.log" 2>&1` (the exact line goes to `docs/CHECKLIST.md`). `pg_dump -Fc` inside the `postgres` container → `backups/nightly-<UTC>.dump` (umask 077: dir 700, file 600, `.part` then rename); keeps the newest 7 `nightly-*`; pre-deploy dumps are counted separately. Postgres not running or `pg_dump` failing → exit 1.
@@ -61,6 +61,10 @@ Source: concept «Доступ, безопасность, развёртыван
 | `caddy` | `caddy:2.11.9` | `prod` | `./Caddyfile` (ro), `caddydata:/data` | 80, 443 (TCP) | 128m |
 | `dev` | project image, target `dev` | `dev` | `.:/app` | none | — |
 
+- `postgres`: `command` sets `shared_buffers=128MB`, `work_mem=8MB`, `max_connections=20` (fits the 512m limit; the pool is small); healthcheck `pg_isready -U tgreader -d tgreader`.
+- `restart: unless-stopped` on `postgres`, `mcp`, `collector`, `caddy`; not on `dev`.
+- `dev` env: `DATABASE_URL`, `TEST_ADMIN_URL` (the `postgres` database, for creating test databases), `PYTEST_XDIST_AUTO_NUM_WORKERS=4` (`-n auto` uses 4 workers).
+
 - Logs of all services: driver `local`, `max-size 10m`, `max-file 5` (size only, no age limit; N1).
 - `mcp` healthcheck: `GET /healthz` (`SELECT 1` through the pool) every 30 s, inside the server only; the external check of MCP is a manual HTTP monitor set up by the author (`docs/CHECKLIST.md`), nothing in the repo does it; `tool_calls`, `digests` growth is not handled (A23).
 - `caddy` depends on `mcp` (started, not healthy): until `mcp` answers, Caddy returns 502.
@@ -81,7 +85,7 @@ Source: concept «Доступ, безопасность, развёртыван
 | `COMPOSE_PROFILES` | compose | `prod` on the server |
 | `POSTGRES_PASSWORD` | postgres, mcp, collector, dev | 32+ chars, `openssl rand -hex 24`; default `local-only` (local only). `DATABASE_URL` is built by compose. Applied only when the `pgdata` volume is first initialised; to change it later: `docker compose exec postgres psql -U tgreader -d tgreader`, there `\password tgreader` (= `ALTER USER`, the password stays out of shell history), then edit `.env` and run `ops/deploy.sh` (recreates the services with the new value and checks the secrets, A20; its dump uses the local socket). Editing `.env` alone is not enough: it only locks `mcp` and `collector` out (`docs/CHECKLIST.md` «`.env`») |
 | `MCP_DOMAIN` | caddy | e.g. `mcp.example.com`; default `localhost` |
-| `ALLOWED_IPS` | caddy | space-separated CIDRs; default `160.79.104.0/21 153.61.208.0/20` (Anthropic outbound IPv4, [platform.claude.com/docs/en/api/ip-addresses](https://platform.claude.com/docs/en/api/ip-addresses), checked 2026-11-25; no IPv6). Debugging a refused connector: `docs/CHECKLIST.md` «Приёмка в claude.ai (1.11)» |
+| `ALLOWED_IPS` | caddy | space-separated CIDRs; default `160.79.104.0/21 153.61.208.0/20` (Anthropic outbound IPv4, [platform.claude.com/docs/en/api/ip-addresses](https://platform.claude.com/docs/en/api/ip-addresses), checked 2026-11-25; no IPv6). Debugging a refused connector: `docs/CHECKLIST.md`, step «Подключение коннектора claude.ai» |
 | `MCP_PATH_SECRET` | caddy | 32+ chars, `openssl rand -hex 24` |
 | `MCP_TOKEN` | caddy | 32+ chars, `openssl rand -hex 24` |
 | `TG_API_ID`, `TG_API_HASH`, `HEALTHCHECK_URL` | collector | default empty: the collector waits (one log line) until `TG_API_ID`/`TG_API_HASH` and the session exist; `HEALTHCHECK_URL` empty → no ping |
@@ -90,3 +94,6 @@ Source: concept «Доступ, безопасность, развёртыван
 `MSYS_NO_PATHCONV=1 docker run --rm -e MCP_DOMAIN=localhost -e MCP_PATH_SECRET=<32 chars> -e MCP_TOKEN=<32 chars> -e ALLOWED_IPS="160.79.104.0/21 153.61.208.0/20" -v "$PWD/Caddyfile":/etc/caddy/Caddyfile caddy:2.11.9 caddy validate --config /etc/caddy/Caddyfile` → `Valid configuration`. Also keep `caddy fmt` clean (validate warns otherwise). This checks syntax only, not the IP and secret matchers (A24).
 
 Through the compose service (also runs the secret check of the entrypoint; dummy values, no ports published): `MSYS_NO_PATHCONV=1 MCP_PATH_SECRET=<32 chars> MCP_TOKEN=<32 chars> docker compose --profile prod run --rm caddy caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile` → `Valid configuration`; `MCP_PATH_SECRET=short docker compose --profile prod run --rm caddy` → exit 1 with the `shorter than 32 characters` line. `run` also starts `postgres` and `mcp` and creates the `caddydata` volume.
+
+## CI (`.github/workflows/ci.yml`)
+On every push: checkout, `docker compose --profile dev up -d --build dev`, lint (`ruff check`, `ruff format --check`), `pytest -q -n auto`, `docker build --target prod`. No secrets: the stack runs on the compose defaults. Not in CI: `bash -n` of `ops/*.sh` (A22), `caddy validate` (A24), anything live (Telegram, claude.ai).
