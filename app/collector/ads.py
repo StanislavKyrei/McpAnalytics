@@ -1,4 +1,4 @@
-"""Ad detection (concept «Что сохраняется и как помечается»): the first version's regex -> `is_ad`.
+"""Ad detection: the first version's regex (concept «What is stored and how it is marked»).
 
 Markers: `erid` as a word, `#реклама`, «на правах рекламы», «партнёрский пост», and «реклама»
 as a whole line (surrounding punctuation or emoji allowed). Talk about ads is not an ad.

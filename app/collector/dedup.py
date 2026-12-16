@@ -1,4 +1,4 @@
-"""Duplicates (concept «Что сохраняется и как помечается») -> `dup_of` = the earliest post.
+"""Duplicates (concept «What is stored and how it is marked») -> `dup_of` = the earliest post.
 
 A new post matches another post when one forwards the other (`fwd_from_chat_id` = the other's
 channel `tg_id`, `fwd_from_msg_id` = its `msg_id`), or as a reprint: both texts at least
@@ -17,7 +17,7 @@ from psycopg import AsyncConnection
 
 from app.common.state import get_state
 
-# Concept: a reprint is "текст ≥ 200 символов после нормализации"; not a `state` key there.
+# Concept: a reprint is "text ≥ 200 chars after normalization"; not a `state` key there.
 MIN_CHARS = 200
 
 # `%` below matches at similarity >= `pg_trgm.similarity_threshold`; `true` = local to the

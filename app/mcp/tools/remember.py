@@ -1,5 +1,5 @@
-"""`remember`: write a batch of 1-50 memory items (concept «MCP-сервер» → «`remember`»,
-«Память» → «Что писать»).
+"""`remember`: write a batch of 1-50 memory items (concept «MCP server» → «`remember`»,
+«Memory» → «What to write»).
 
     1. OK: entry saved · econ_x · Ставка ЦБ · 2 840 chars
     2. OK: shift saved · econ_x · Инфляция · new topic · 61 chars
@@ -51,7 +51,7 @@ from app.mcp.memory_common import (
 )
 from app.mcp.tools.status import NAME
 
-ITEMS_MAX = 50  # concept «Инструменты»: `items` (1–50)
+ITEMS_MAX = 50  # concept «Tools»: `items` (1–50)
 DOSSIER_FIELDS = {"channel", "topic", "text", "ref", "new_topic"}
 # Allowed keys per item type (besides `type`).
 FIELDS = {
@@ -68,7 +68,7 @@ ITEMS_DESCRIPTION = (
     + "; ".join(f"{kind}: {', '.join(sorted(keys))}" for kind, keys in FIELDS.items())
     + ". Optional: new_topic, deadline_estimated, source_url; note channel only _global."
 )
-STATEMENT_MAX = 400  # the CHECK on `forecasts.statement` (concept «База данных»)
+STATEMENT_MAX = 400  # the CHECK on `forecasts.statement` (concept «Database»)
 OUTCOMES = ("hit", "miss", "unclear")
 
 CHANNEL_NAME = f"SELECT {NAME} FROM channels c WHERE c.id = %s"

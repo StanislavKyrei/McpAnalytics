@@ -1,5 +1,5 @@
-"""`memory_read`: the memory of several channels in one call (concept «MCP-сервер» →
-«`memory_read`», «Память»).
+"""`memory_read`: the memory of several channels in one call (concept «MCP server» →
+«`memory_read`», «Memory»).
 
     # econ_x · v7 · 2026-11-24
     head:
@@ -61,7 +61,7 @@ from app.mcp.memory_common import (
 )
 from app.mcp.tools.status import NAME, READER
 
-CHANNELS_MAX = 30  # concept «Инструменты»: `channels` (1–30)
+CHANNELS_MAX = 30  # concept «Tools»: `channels` (1–30)
 CARD_MODES = ("full", "head", "none")
 FORECAST_MODES = ("none", "open", "all")
 # No digest block is shorter, so a page holds at most `page_chars // MIN_DIGEST` digests.

@@ -1,5 +1,5 @@
 """Quick edit of the rules without a deploy: `python -m app.cli.guide <command>` (`ops/guide.sh`;
-concept «Скил и проект в claude.ai» → «Правка правил»).
+concept «Skill and claude.ai project» → «Editing the rules»).
 
     set     read a guide from stdin and store it in `state.guide`; the tool serves it from
             the next call

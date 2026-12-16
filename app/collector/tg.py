@@ -3,7 +3,7 @@
 Pauses `request_gap_s` between request starts, waits out short FloodWaits and turns long ones
 into `state.flood_until` + `FloodStop`, or for the join area (`JOIN_AREA`: joins, invites, leaves,
 resolves) into `state.join_flood_until` + `JoinFloodStop`, so reads go on. Only whitelisted request
-classes pass (root CLAUDE.md Hard rule 3). Requests are never logged or put in errors: they may
+classes pass (root AGENTS.md Hard rule 3). Requests are never logged or put in errors: they may
 carry invite hashes.
 """
 
@@ -27,7 +27,6 @@ READS = frozenset(
         "GetHistoryRequest",
         "GetMessagesRequest",
         "GetChannelsRequest",
-        "GetFullChannelRequest",
         "ResolveUsernameRequest",
         "GetUsersRequest",  # the session probe at the start of a pass (`poll.py` `run_pass`)
     }

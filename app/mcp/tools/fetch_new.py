@@ -1,4 +1,4 @@
-"""`fetch_new`: unread posts, one page per call (concept «MCP-сервер» → «`fetch_new`»).
+"""`fetch_new`: unread posts, one page per call (concept «MCP server» → «`fetch_new`»).
 
     page 1 · 58 posts · 39 120 chars · left 154 · cursor=eyIxIjo0NTE1LCJwIjoxfQ
     == econ_x · Экономика · side ru_independent · card v7

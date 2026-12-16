@@ -1,4 +1,4 @@
-"""Shared memory helpers (concept «Память»): topic names, topic and dossier sizes, forecast score
+"""Shared memory helpers (concept «Memory»): topic names, topic and dossier sizes, forecast score
 and the forecasts line of a card head.
 
 A topic is read as its latest active summary (newest not revoked) + the entries and notes dated
@@ -100,11 +100,11 @@ async def dossier_size(conn: AsyncConnection, channel_id: int | None) -> int:
 class Score:
     hit: int  # forecasts that came true
     of: int  # closed as hit or miss (`unclear` is not counted)
-    few: bool  # of < state.forecast_min: "мало данных"
+    few: bool  # of < state.forecast_min: "few data"
 
 
 async def forecast_scores(conn: AsyncConnection, channel_ids: list[int]) -> dict[int, Score]:
-    """«сбылось N из M» for each asked channel (zeros for a channel without closed forecasts)."""
+    """The «hit N of M» score per asked channel (zeros for a channel without closed forecasts)."""
     least = await get_state(conn, "forecast_min")
     cur = await conn.execute(
         "SELECT channel_id, count(*) FILTER (WHERE status = 'hit'),"
@@ -119,7 +119,7 @@ async def forecast_scores(conn: AsyncConnection, channel_ids: list[int]) -> dict
 
 
 def score_text(score: Score) -> str:
-    """The forecast score «сбылось N из M»: `hit 3 of 7`, `· few data` when M < forecast_min."""
+    """The forecast score «hit N of M»: `hit 3 of 7`, `· few data` when M < forecast_min."""
     return f"hit {score.hit} of {score.of}" + (f"{SEP}few data" if score.few else "")
 
 

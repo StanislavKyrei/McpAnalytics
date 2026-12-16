@@ -55,7 +55,7 @@ CHANNEL = "channel_changed"
 MIGRATIONS_WAIT_S = 5  # how often to look for applied migrations at start (not tunable)
 PING_TIMEOUT_S = 10
 
-# Unreadable channel -> status `error` with the fixed text CLOSED (concept «Записи в Telegram»).
+# Unreadable channel -> status `error` with the fixed text CLOSED (concept «Writes to Telegram»).
 UNAVAILABLE = (ChannelPrivateError, ChannelInvalidError)
 # A failed connect or probe with these is a network failure (`last_pass.net`), not a dead session;
 # ConnectionError is an OSError.

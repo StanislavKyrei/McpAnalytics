@@ -1,5 +1,5 @@
-"""`channels`: list the channels or change one (concept «MCP-сервер» → «`channels`»,
-«Коллектор» → «Состояния канала»).
+"""`channels`: list the channels or change one (concept «MCP server» → «`channels`»,
+«Collector» → «Channel states»).
 
     channels 3: new 2, active 1
     #1 econ_x · Экономист · active · member · Экономика · side ru_state · unread 12
@@ -48,7 +48,7 @@ MOVES = {
     "archive": {s: "archived" for s in STATUSES if s != "archived"},
 }
 ACTIONS = ("list", "add", *MOVES, "set_groups", "set_side")
-TARGETS_MAX = 30  # concept «Инструменты»: `targets` (1–30)
+TARGETS_MAX = 30  # concept «Tools»: `targets` (1–30)
 HISTORY_DAYS_MAX = 365  # = `channels.history_days` CHECK (migration 004)
 
 # Never selects `invite`: it is a secret. `unread` = the `status` count (`only` NULL: duplicates of

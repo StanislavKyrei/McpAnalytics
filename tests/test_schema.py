@@ -19,7 +19,7 @@ from app.mcp.tools.status import status
 
 pytestmark = pytest.mark.anyio
 
-CONCEPT = Path(__file__).resolve().parents[1] / "docs" / "spec" / "concept-v2.md"
+CONCEPT = Path(__file__).resolve().parents[1] / "docs" / "concept.md"
 
 
 async def one(db, query: str, params: tuple = ()):
@@ -361,15 +361,15 @@ async def test_page_chars_below_min_is_server_error(db, tool, args):
 
 
 def test_defaults_cover_concept_keys():
-    """Every key of the concept list «Ключи state» has a default, and nothing else."""
+    """Every key of the concept list «`state` keys» has a default, and nothing else."""
     text = CONCEPT.read_text(encoding="utf-8")
-    line = next(s for s in text.splitlines() if s.startswith("**Ключи `state`"))
+    line = next(s for s in text.splitlines() if s.startswith("**`state` keys"))
     assert set(re.findall(r"`(\w+)`", line)) - {"state"} == set(DEFAULTS)
 
 
 def test_codes_match_concept():
-    """`CODES` = the concept list «Общие правила» → «Ошибки» (remarks in brackets skipped)."""
+    """`CODES` = the concept list «General rules» → «Errors» (remarks in brackets skipped)."""
     text = CONCEPT.read_text(encoding="utf-8")
-    line = next(s for s in text.splitlines() if s.startswith("- **Ошибки**"))
-    listed = re.sub(r"\([^)]*\)", "", line.split("Коды:", 1)[1])
+    line = next(s for s in text.splitlines() if s.startswith("- **Errors**"))
+    listed = re.sub(r"\([^)]*\)", "", line.split("Codes:", 1)[1])
     assert set(re.findall(r"`(\w+)`", listed)) == CODES

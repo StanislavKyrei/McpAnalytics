@@ -1,4 +1,4 @@
-"""Text formats of tool answers (concept «MCP-сервер»); pure functions, no DB.
+"""Text formats of tool answers (concept «MCP server»); pure functions, no DB.
 
 Post block (`fetch_new`, `channel_posts`, `get_posts`; `get_posts` adds the year and forwards):
     [econ_x/4512] 11-24 14:05 · views 12k x1.8 · photo

@@ -1,4 +1,4 @@
-"""New and archived channels, run at the start of every pass (concept «Новый канал»).
+"""New and archived channels, run at the start of every pass (concept «New channel»).
 
 `new`/`joining` -> a known `tg_id` is checked first (`GetChannels`; a member goes straight to
 history), else (no `tg_id`, or it is forbidden, private or stale) identify by username
@@ -8,7 +8,7 @@ a member (at most `join_per_pass` per pass and `join_per_day` per rolling 24 h b
 load the channel's `history_days` (else `state.history_days`) newest first, down to
 `last_collected_id` if posts were collected before; a channel without them is marked read for
 every reader; status `active`.
-Failures -> one of the fixed texts of concept «Записи в Telegram», status `error` (a second row
+Failures -> one of the fixed texts of concept «Writes to Telegram», status `error` (a second row
 of a channel another row already holds -> `DUPLICATE` with that row's id, N23); a pending
 join request keeps `joining` and is not re-sent; its invite is checked at most once per
 `recheck_hours` (an answered check writes `last_polled_at`, N24). `TRANSIENT` failures keep the
@@ -75,7 +75,7 @@ from app.collector.tg import FloodStop, JoinFloodStop, Tg
 from app.common.state import get_state
 from app.common.targets import invite_hash
 
-# Concept «Записи в Telegram»: the only error texts a join may leave on a channel.
+# Concept «Writes to Telegram»: the only error texts a join may leave on a channel.
 EXPIRED = "инвайт истёк или неверен"
 REQUESTED = "заявка подана, ждём одобрения"
 TOO_MANY = "слишком много каналов"

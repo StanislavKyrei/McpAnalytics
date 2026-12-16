@@ -1,7 +1,7 @@
 """`ToolError`: the one-line tool error `ERROR <code>: <what>. <todo>`.
 
 Lives in `app/common` so the ref, cursor and date helpers can raise it without importing
-`app/mcp`; `app/mcp/errors.py` reuses it. Codes: concept «MCP-сервер» -> «Общие правила».
+`app/mcp`; `app/mcp/errors.py` reuses it. Codes: concept «MCP server» -> «General rules».
 `trace`: a crash for the log without the exception text (no secrets or foreign data).
 """
 

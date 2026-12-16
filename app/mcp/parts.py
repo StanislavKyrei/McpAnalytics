@@ -3,8 +3,9 @@
 Elements are groups: a channel in several groups belongs to the first by name, a channel
 without groups to `no group`. A group above `part_chars` is split into chunks by channels
 (channels by chars desc, then id, each into the first chunk it fits, else a new one), labelled
-`<group> (i/n)`. K starts at `ceil(total / part_chars)`: the elements by chars desc, then label,
-go one by one into the part with the least chars (ties → the lower number); K fits when every
+`<group> (i/n)`. K starts at `min(element count, ceil(total / part_chars))`: the elements by
+chars desc, then label, go one by one into the part with the least chars (ties → the lower
+number); K fits when every
 part stays within `part_chars`, except a part holding a single channel above `part_chars`,
 which takes no other element. A K above `max_parts` → «does not fit» with the K of every mode.
 

@@ -10,7 +10,7 @@ from psycopg.types.json import Jsonb
 
 from app.common.errors import ToolError
 
-# Concept «База данных» -> «Ключи state». None = no value until someone writes it.
+# Concept «Database» -> «`state` keys». None = no value until someone writes it.
 DEFAULTS: dict[str, Any] = {
     "poll_minutes": 20,
     "history_days": 30,

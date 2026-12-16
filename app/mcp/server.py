@@ -91,7 +91,7 @@ mcp.add_tool(logged("mark_read")(mark_read.mark_read), annotations=WRITES, struc
 # Inserts memory rows and closes open forecasts once (final); a repeated item writes nothing.
 mcp.add_tool(logged("remember")(remember.remember), annotations=WRITES, structured_output=False)
 # Replaces a card only from the version read; the replaced one stays in `card_history`, so
-# nothing is lost; a repeat meets `version_conflict` and writes nothing. A topic summary is a
+# nothing is lost; a repeat answers `card already saved` and writes nothing. A topic summary is a
 # new row, older rows stay; the same summary again writes nothing.
 mcp.add_tool(
     logged("memory_rewrite")(memory_rewrite.memory_rewrite),
