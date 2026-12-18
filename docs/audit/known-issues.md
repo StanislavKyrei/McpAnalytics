@@ -1,6 +1,6 @@
 # Known issues
 
-Open problems of tg-reader, checked against the code. IDs are stable: `A1`–`A28` come from the audit of 26.11.2026, `N1`… were found later. Folder `AGENTS.md` «Known issues» and the `docs/architecture/` topics cite these IDs. A fixed issue is deleted from this file in the task that fixes it (history: `git log -p -- docs/audit/known-issues.md`); a new one gets the next free `N<k>` (next: N48).
+Open problems of tg-reader, checked against the code. IDs are stable: `A1`–`A28` come from the audit of 26.11.2026, `N1`… were found later. Folder `AGENTS.md` «Known issues» and the `docs/architecture/` topics cite these IDs. A fixed issue is deleted from this file in the task that fixes it (history: `git log -p -- docs/audit/known-issues.md`); a new one gets the next free `N<k>` (next: N49).
 
 Severity: high / medium / low. «Live» = only a check on the server or in claude.ai can confirm or close it; the author's step for it is in `docs/CHECKLIST.md`.
 
@@ -19,3 +19,4 @@ Severity: high / medium / low. «Live» = only a check on the server or in claud
 | N7 | channel lifecycle | `channels resume` of an `error`/`archived` channel with `member=true` answers `place in queue P` although `QUEUED` excludes members; the collector takes it without a join. | `app/mcp/tools/channels.py` `_move`, `_queued`, `_place`; `app/mcp/tools/status.py` `QUEUED` | low | Answer «collection resumes without a join» for a member |
 | N35 | output volume | `status`, `channels list` and `remember` cut an over-long answer with `[cut, N]` instead of paging, while Hard rule 8 asks for pages. | `app/mcp/tools/status.py` `render`; `app/mcp/tools/channels.py` `_list`; `app/mcp/tools/remember.py` `save` | low | Author's decision: pages, or the cut written into Hard rule 8 and the concept |
 | N47 | code comment | The applied migration `005_review_fixes.sql` says `posts.norm` is «an exact copy of `dedup.py _norm(...)`»; `_norm` no longer exists, `posts.norm` is the only definition. An applied migration is never edited. | `db/migrations/005_review_fixes.sql` | low | None: noted in `db/migrations/AGENTS.md` |
+| N48 | database access | All services connect as the image's superuser `tgreader`; a compromised mcp or collector gets `COPY … PROGRAM` and DDL. | `docker-compose.yml` `DATABASE_URL` | medium | Separate owner / mcp / collector roles if the threat model grows |

@@ -10,7 +10,7 @@ services:
   postgres:
     image: postgres:18.7
     restart: unless-stopped
-    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "work_mem=8MB", "-c", "max_connections=20"]
+    command: ["postgres", "-c", "shared_buffers=128MB", "-c", "work_mem=8MB", "-c", "max_connections=20", "-c", "log_error_verbosity=terse"]
     environment:
       POSTGRES_DB: tgreader
       POSTGRES_USER: tgreader

@@ -19,7 +19,7 @@
 - The `status` volume estimate mirrors the `fetch_new` page layout (`tests/test_status.py` `test_volume_matches_fetch_new`).
 - `tools/guide.py` `SECTIONS` = the `## ` sections of `guide.md`; `app/cli/guide.py` refuses a `state.guide` with others.
 - Hard rule 4: writes only in `mark_read`, `remember`, `memory_rewrite`, `channels` (`DROP_GROUPS` is the one `DELETE`: `set_groups` replaces the list). Hard rule 5: `remember._post` (`ref_wrong_channel`); a `note` goes only to `_global`.
-- Hard rule 6: `ADVANCE` only forward; `memory_rewrite._card` checks `version`; repeated items, digests, cards and summaries write nothing; `ref_limit` caps rows per post in a topic (code only).
+- Hard rule 6: `ADVANCE` only forward; `memory_rewrite._card` checks `version`; repeated items, digests, cards and summaries write nothing (parallel digest repeats wait on `mark_read.READER_LOCK`); `ref_limit` caps rows per post in a topic (code only).
 - Hard rule 8: answers fit `page_chars` by `Page` or `cut`, read only by `state.get_page_chars`; `mark_read`, `memory_rewrite` answer short lines; `echo` excepted.
 - Logging: `strip_texts` drops texts, hides invites (Hard rule 3); a tool exception reaches the `mcp` log only as class and frames (`errors.trace`) and the client as `RuntimeError("<name> failed (<Class>)")` without a cause chain (N19).
 

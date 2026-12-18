@@ -4,6 +4,7 @@ forward only, the count of posts marked read, the digest, the call log."""
 import re
 from datetime import UTC, datetime, timedelta
 
+import anyio
 import pytest
 from mcp import Client
 
@@ -294,3 +295,36 @@ async def test_logged_without_digest(db_commit, monkeypatch):
         [(tool, args, ok)] = await cur.fetchall()
         assert (tool, ok, args["cursor"], "digest" in args) == ("mark_read", True, cursor, False)
         assert await one(conn, "SELECT text FROM digests") == "Текст обзора."
+
+
+async def test_parallel_digest_one_row(db_commit):
+    """S11: the same digest from two connections at once: the second waits on the reader row
+    (`READER_LOCK`), then answers the first one's id; one `digests` row."""
+    async with await connect(db_commit) as conn:
+        cid = await channel(conn, "econ_x")
+        await post(conn, cid, 1)
+        cursor = encode_cursor({cid: 1}, 1)
+        await mark_read(conn, cursor=cursor)
+    waiting = (
+        "SELECT count(*) FROM pg_stat_activity"
+        " WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    async with await connect(db_commit) as first, await connect(db_commit) as second:
+        out = await mark_read(first, cursor=cursor, digest="Обзор дня.")
+        digest_id = await one(first, "SELECT max(id) FROM digests")
+        assert out == f"OK: 0 channels advanced, 0 posts marked read, digest #{digest_id} saved"
+        async with anyio.create_task_group() as tg:
+            answers = []
+
+            async def repeat() -> None:
+                answers.append(await mark_read(second, cursor=cursor, digest="Обзор дня."))
+
+            tg.start_soon(repeat)
+            with anyio.fail_after(5):
+                while await one(first, waiting) == 0:
+                    await anyio.sleep(0.05)
+            assert answers == []
+            await first.commit()
+        assert answers == [out]
+        await second.commit()
+        assert await one(first, "SELECT count(*) FROM digests") == 1
