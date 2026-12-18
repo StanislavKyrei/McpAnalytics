@@ -2,11 +2,14 @@
 # Deploy tg-reader on the server. Run as deploy:
 #   cd /srv/tg-reader && ops/deploy.sh [--no-ci-check]   (or: bash ops/deploy.sh)
 # Order: secrets check in .env (lengths only, values never printed) -> git
-# fetch, CI gate: the upstream commit (@{u}) needs a successful `ci` push run
-# on GitHub (public API, no token) -> DB dump to backups/ (if postgres runs)
-# -> git merge --ff-only <that commit> -> up -d --build -> wait until healthy
-# -> remove dangling images (old builds; a failure only warns).
-# --no-ci-check: skip the gate with a WARNING (emergency: GitHub down).
+# fetch, clean main: no local changes, on branch main, HEAD an ancestor of the
+# upstream commit (@{u}) -> CI gate: that commit needs a successful `ci` push
+# run on GitHub (public API, no token) -> DB dump to backups/ (if postgres
+# runs) -> git merge --ff-only <that commit>, HEAD must equal it -> up -d
+# --build -> wait until healthy -> remove dangling images (old builds; a
+# failure only warns).
+# --no-ci-check: skip the gate with a WARNING (emergency: GitHub down); the
+# clean-main checks still run.
 # Never `down`, never `-v`: data volumes are not touched.
 set -euo pipefail
 
@@ -83,12 +86,23 @@ main() {
       die "$name in $ENV_FILE is shorter than $SECRET_MIN characters; set it (openssl rand -hex 24) and re-run"
   done
 
-  # The commit checked here is the one merged below, whatever is pushed meanwhile.
-  step "CI of the upstream commit"
+  # Deploy only pushed commits: a clean checkout of main, HEAD an ancestor of upstream.
+  step "clean main"
   git fetch --quiet
-  local sha short
+  [ -z "$(git status --porcelain)" ] ||
+    die "local changes in the checkout (git status); deploy only a clean main"
+  local branch
+  branch=$(git symbolic-ref --short -q HEAD) || branch=
+  [ "$branch" = main ] || die "not on main"
+  # The commit checked here is the one merged below, whatever is pushed meanwhile.
+  local sha short upstream
   sha=$(git rev-parse '@{u}')
   short=$(git rev-parse --short "$sha")
+  upstream=$(git rev-parse --abbrev-ref '@{u}')
+  git merge-base --is-ancestor HEAD "$sha" ||
+    die "local commits not in $upstream; deploy only commits pushed to main"
+
+  step "CI of the upstream commit"
   if [ "$ci_check" -eq 0 ]; then
     echo "WARNING: --no-ci-check: deploying $short without checking its CI" >&2
   else
@@ -126,6 +140,7 @@ main() {
 
   step "git merge --ff-only $short"
   git merge --ff-only "$sha"
+  [ "$(git rev-parse HEAD)" = "$sha" ] || die "HEAD is not $short after the merge; nothing built"
 
   step "build and start"
   docker compose up -d --build

@@ -36,8 +36,10 @@ domain=${domain%$'\r'}
 step "new $NAME in $ENV_FILE"
 # Lowercase hex: sed-safe, and Caddy's path matcher ignores case anyway.
 new=$(openssl rand -hex 24)
-sed -i "s/^$NAME=.*/$NAME=$new/" "$ENV_FILE" # GNU sed keeps the file mode (600)
-grep -qx "$NAME=$new" "$ENV_FILE" || die "$ENV_FILE was not updated"
+# The value never goes into argv (ps, /proc/*/cmdline): printf is a builtin and
+# sed, grep read their script and pattern from a pipe. GNU sed keeps mode 600.
+sed -i -f <(printf 's/^%s=.*/%s=%s/\n' "$NAME" "$NAME" "$new") "$ENV_FILE"
+grep -qxF -f <(printf '%s=%s\n' "$NAME" "$new") "$ENV_FILE" || die "$ENV_FILE was not updated"
 
 # A changed env value changes the service config, so compose would recreate
 # caddy anyway; --force-recreate makes it explicit, --no-deps leaves mcp and

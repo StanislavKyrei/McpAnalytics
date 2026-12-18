@@ -401,7 +401,7 @@ HANDLERS: dict[str, Handler] = {
 
 async def _item(conn: AsyncConnection, item: dict[str, Any], lim: Limits) -> str:
     kind = item.get("type")
-    if kind not in HANDLERS:
+    if not isinstance(kind, str) or kind not in HANDLERS:
         raise ToolError(
             "bad_args", "type is missing or unknown", f"Pass type as one of: {', '.join(FIELDS)}"
         )

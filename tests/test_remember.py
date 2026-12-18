@@ -211,6 +211,25 @@ async def test_item_errors(db, bad, line):
     assert await one(db, "SELECT count(*) FROM topics") == 1  # no topic left by a failed item
 
 
+async def test_unhashable_type_fails_only_its_item(db):
+    """A list or dict `type` is an unknown type: its item fails, the rest are saved (S10)."""
+    await setup(db)
+    unknown = (
+        "ERROR bad_args: type is missing or unknown. Pass type as one of: entry, shift, note,"
+        " forecast, outcome."
+    )
+    out = await save(
+        db, [item(), {"type": ["entry"]}, {"type": {"a": 1}}, item(ref="econ_x/2")], NOW
+    )
+    assert out.splitlines() == [
+        "1. OK: entry saved · econ_x · Ставка ЦБ · 13 chars",
+        f"2. {unknown}",
+        f"3. {unknown}",
+        "4. OK: entry saved · econ_x · Ставка ЦБ · 26 chars",
+    ]
+    assert len(await rows(db)) == 2
+
+
 async def test_note_only_global(db):
     await setup(db)
     note = {"type": "note", "channel": "econ_x", "topic": "Интересы", "text": "Мои слова."}

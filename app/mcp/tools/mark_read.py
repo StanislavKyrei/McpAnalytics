@@ -10,7 +10,7 @@ channel's newest post dated before it, the channels `status` counts); `group` li
 in the newly read ranges (albums once; no ads, deleted or hidden duplicates; by a cursor, a
 duplicate is hidden as in its `fetch_new` reading: A12), counted in the
 same statement as the update, before it. A digest equal to a saved one is not saved again, so a
-repeated call changes nothing.
+repeated call changes nothing; parallel repeats wait on the reader row (`READER_LOCK`).
 """
 
 from psycopg import AsyncConnection
@@ -69,8 +69,14 @@ SELECT (SELECT count(*) FROM moved),
 """
 
 
+# Serializes the digest saves of one reader (S11): a parallel repeat waits, then finds the first
+# one. `FOR NO KEY UPDATE` does not block the `FOR KEY SHARE` foreign key checks of inserts.
+READER_LOCK = "SELECT 1 FROM readers WHERE id = %s FOR NO KEY UPDATE"
+
+
 async def _save_digest(conn: AsyncConnection, text: str, scope: str, posts: int) -> int:
     """Id of the digest `text` of reader 1: an equal saved one (a repeated call) or a new one."""
+    await conn.execute(READER_LOCK, (READER,))
     cur = await conn.execute(
         "SELECT id FROM digests WHERE reader_id = %s AND text = %s ORDER BY id DESC LIMIT 1",
         (READER, text),
