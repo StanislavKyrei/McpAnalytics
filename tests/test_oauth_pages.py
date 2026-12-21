@@ -200,6 +200,7 @@ def test_login_post_ok_redirects_to_consent(client, db_commit, tx, user):
     assert r.headers["location"] == "/consent"
     assert_headers(r)
     assert sql(db_commit, LOGIN_OK) == [(True,)]
+    assert sql(db_commit, "SELECT subject FROM oauth_authz_requests") == [("1",)]
     [(cid,)] = sql(db_commit, "SELECT client_id FROM oauth_clients")
     assert sql(db_commit, EVENTS) == [("login", cid, True, None, "testclient")]
     assert sql(db_commit, ATTEMPTS) == [("global", 1, 0), ("unknown", 1, 0)]
@@ -266,7 +267,9 @@ def test_login_post_wrong_csrf_refused(client, db_commit, tx, user):
 def test_login_post_404_without_cookie_window_pending_or_key(
     client, db_commit, tx, user, monkeypatch
 ):
-    """Counted (the limit check comes first), then 404: nothing else written, no event."""
+    """A closed window: 404 before the limit check, nothing counted (a stranger cannot use up
+    the owner's attempts). Open: counted, then 404 without a cookie or a live pending; nothing
+    else written, no event."""
     client.get("/login", params={"tx": tx})
     data = {"login": "owner", "password": PASSWORD, "code": code_now()}
 
@@ -274,18 +277,19 @@ def test_login_post_404_without_cookie_window_pending_or_key(
         sql(db_commit, "UPDATE login_attempts SET next_at = NULL")
         return client.post("/login", data=data, headers={"Origin": config.PUBLIC_URL})
 
+    set_window(db_commit, "2000-01-01T00:00:00+00:00")
+    assert_404(post())
+    assert sql(db_commit, ATTEMPTS) == []
+    set_window(db_commit, "2999-01-01T00:00:00+00:00")
     client.cookies.clear()
     assert_404(post())
     client.cookies.set(pages.COOKIE, tx)
-    set_window(db_commit, "2000-01-01T00:00:00+00:00")
-    assert_404(post())
-    set_window(db_commit, "2999-01-01T00:00:00+00:00")
     sql(db_commit, "UPDATE oauth_authz_requests SET expires_at = now()")
     assert_404(post())
-    assert sql(db_commit, ATTEMPTS) == [("global", 3, 3), ("unknown", 3, 3)]
+    assert sql(db_commit, ATTEMPTS) == [("global", 2, 2), ("unknown", 2, 2)]
     monkeypatch.setattr(config, "fernet", None)
     assert_404(post())
-    assert sql(db_commit, ATTEMPTS) == [("global", 3, 3), ("unknown", 3, 3)]
+    assert sql(db_commit, ATTEMPTS) == [("global", 2, 2), ("unknown", 2, 2)]
     assert sql(db_commit, LOGIN_OK) == [(False,)]
     assert sql(db_commit, EVENTS) == []
 
@@ -414,6 +418,17 @@ def test_consent_post_cancel_denies(client, db_commit, logged_in):
     assert sql(db_commit, PENDING_LIVE) == [(0,)]
     assert sql(db_commit, WINDOW) == [("2999-01-01T00:00:00+00:00",)]
     assert_404(client.get("/consent"))
+
+
+@pytest.mark.parametrize("scope", [[], ["offline_access", "bogus"]])
+def test_consent_post_allow_without_tg_scope_denies(client, db_commit, logged_in, scope):
+    """«Разрешить» with no requested `tg:*` checked is a cancel: no code, the window stays."""
+    r = post_consent(client, scope=scope)
+    assert r.status_code == 303
+    assert r.headers["location"] == f"{CALLBACK}?error=access_denied&state=st-1"
+    assert sql(db_commit, CODES) == []
+    assert sql(db_commit, PENDING_LIVE) == [(0,)]
+    assert sql(db_commit, WINDOW) == [("2999-01-01T00:00:00+00:00",)]
 
 
 @pytest.mark.parametrize(

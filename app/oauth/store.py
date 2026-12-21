@@ -33,21 +33,27 @@ UPDATE oauth_events SET ip = NULL
 WHERE ip IS NOT NULL AND at < now() - make_interval(days => %(days)s)
 """
 
-# A client "with tokens" has a live (unexpired, unrevoked) token; others may be removed.
-NO_TOKENS = """
+# A client "in use" has a live (unexpired, unrevoked) token, a live pending request or an unused
+# live code (a login under way); only the others may be removed.
+FREE = """
 NOT EXISTS (
   SELECT 1 FROM oauth_tokens t
   WHERE t.client_id = c.client_id AND t.expires_at > now() AND t.revoked_at IS NULL
+) AND NOT EXISTS (
+  SELECT 1 FROM oauth_authz_requests p WHERE p.client_id = c.client_id AND p.expires_at > now()
+) AND NOT EXISTS (
+  SELECT 1 FROM oauth_codes k
+  WHERE k.client_id = c.client_id AND k.expires_at > now() AND k.used_at IS NULL
 )
 """
 CLEAN_CLIENTS = f"""
 DELETE FROM oauth_clients c
-WHERE c.created_at < now() - make_interval(secs => %(idle_s)s) AND {NO_TOKENS}
+WHERE c.created_at < now() - make_interval(secs => %(idle_s)s) AND {FREE}
 """
 COUNT_CLIENTS = "SELECT count(*) FROM oauth_clients"
 EVICT_CLIENT = f"""
 DELETE FROM oauth_clients WHERE client_id = (
-  SELECT c.client_id FROM oauth_clients c WHERE {NO_TOKENS}
+  SELECT c.client_id FROM oauth_clients c WHERE {FREE}
   ORDER BY c.created_at, c.client_id LIMIT 1
 )
 """
@@ -60,6 +66,8 @@ RECENT_CLIENTS = "SELECT count(*) FROM oauth_clients WHERE created_at > now() - 
 
 LOGIN_UNTIL = "oauth_login_until"
 IS_FUTURE = "SELECT %s::timestamptz > now()"
+# Held until commit, keyed by a table name: its parallel capped inserts count one by one.
+LOCK = "SELECT pg_advisory_xact_lock(hashtext(%s))"
 END_IN = "SELECT now() + make_interval(mins => %s)"
 
 
@@ -88,10 +96,11 @@ async def event(
 
 
 async def add_client(conn: AsyncConnection, client_id: str, info: dict[str, Any]) -> bool:
-    """Store a registered client; False = full (`oauth_clients_max` clients, all with tokens).
-    First clients without tokens older than `oauth_client_idle_s` go; at the cap the oldest
-    client without tokens is evicted (cascade: its pending rows and codes). A client with a
-    live token is never removed. A known `client_id` keeps its row (True)."""
+    """Store a registered client; False = full (`oauth_clients_max` clients, all in use).
+    Under `LOCK`: first clients not in use (`FREE`) older than `oauth_client_idle_s`
+    go; at the cap the oldest one not in use is evicted. A client with a live token, pending
+    request or unused code is never removed. A known `client_id` keeps its row (True)."""
+    await conn.execute(LOCK, ("oauth_clients",))
     await conn.execute(CLEAN_CLIENTS, {"idle_s": await get_state(conn, "oauth_client_idle_s")})
     limit = await get_state(conn, "oauth_clients_max")
     count = (await (await conn.execute(COUNT_CLIENTS)).fetchone())[0]
@@ -138,7 +147,7 @@ async def close_login(conn: AsyncConnection) -> None:
 # --- Pending authorize requests (`oauth_authz_requests`), keyed by `digest(tx)` ---
 
 PENDING = """
-tx_hash, client_id, params, csrf_hash, login_ok_at, created_at,
+tx_hash, client_id, params, csrf_hash, login_ok_at, subject, created_at,
 extract(epoch FROM expires_at)::bigint AS expires_at
 """
 CLEAN_PENDING = "DELETE FROM oauth_authz_requests WHERE expires_at <= now()"
@@ -154,7 +163,8 @@ SET_CSRF = """
 UPDATE oauth_authz_requests SET csrf_hash = %s WHERE tx_hash = %s AND expires_at > now()
 """
 SET_LOGIN_OK = """
-UPDATE oauth_authz_requests SET login_ok_at = now() WHERE tx_hash = %s AND expires_at > now()
+UPDATE oauth_authz_requests SET login_ok_at = now(), subject = %s
+WHERE tx_hash = %s AND expires_at > now()
 """
 # `login_ok_at = NULL` makes the consume one-shot: a transaction that began before the winner
 # committed re-checks the row with its own older `now()`, so `expires_at > now()` alone passes.
@@ -250,7 +260,9 @@ async def add_pending(
     conn: AsyncConnection, tx: str, client_id: str, params: dict[str, Any]
 ) -> bool:
     """Store a pending authorize request living `oauth_pending_s`; False = `oauth_pending_max`
-    live rows already (nothing written). Expired and consumed rows are deleted first."""
+    live rows already (nothing written). Under `LOCK`; expired and consumed rows are deleted
+    first."""
+    await conn.execute(LOCK, ("oauth_authz_requests",))
     await conn.execute(CLEAN_PENDING)
     count = (await (await conn.execute(COUNT_PENDING)).fetchone())[0]
     if count >= await get_state(conn, "oauth_pending_max"):
@@ -262,7 +274,7 @@ async def add_pending(
 
 async def get_pending(conn: AsyncConnection, tx: str) -> dict[str, Any] | None:
     """The live pending row of `tx` (`client_id`, `params`, `csrf_hash`, `login_ok_at`,
-    `created_at`, `expires_at` epoch), or None (unknown, expired or consumed)."""
+    `subject`, `created_at`, `expires_at` epoch), or None (unknown, expired or consumed)."""
     return await _one(conn, GET_PENDING, (digest(tx),))
 
 
@@ -272,9 +284,10 @@ async def set_csrf(conn: AsyncConnection, tx: str, csrf: str) -> bool:
     return cur.rowcount == 1
 
 
-async def set_login_ok(conn: AsyncConnection, tx: str) -> bool:
-    """Mark the live pending row of `tx` as logged in (`login_ok_at` = now); False = no row."""
-    cur = await conn.execute(SET_LOGIN_OK, (digest(tx),))
+async def set_login_ok(conn: AsyncConnection, tx: str, subject: str) -> bool:
+    """Mark the live pending row of `tx` as logged in by `subject` (`login_ok_at` = now);
+    False = no row."""
+    cur = await conn.execute(SET_LOGIN_OK, (subject, digest(tx)))
     return cur.rowcount == 1
 
 

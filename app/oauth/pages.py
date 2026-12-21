@@ -179,14 +179,18 @@ def routes(provider: Provider) -> list[Route]:
         return response
 
     async def login_post(request: Request) -> Response:
-        """POST `/login`: `count_attempt` (committed alone, before scrypt) → Origin /
-        `Sec-Fetch-Site` → cookie, window, live pending (else 404) → CSRF → `check_login`
-        (event `login`) → `login_ok_at`, 303 `/consent`. Any refusal: `login_failed()`."""
+        """POST `/login`: window (else 404, nothing counted) → `count_attempt` (committed
+        alone, before scrypt) → Origin / `Sec-Fetch-Site` → cookie, window, live pending (else
+        404) → CSRF → `check_login` (event `login`) → `login_ok_at` + subject, 303 `/consent`.
+        Any refusal: `login_failed()`."""
         if config.fernet is None:
             return not_found()
         ip = request.client and request.client.host
         async with provider.pool().connection() as conn:
-            admitted = await login.count_attempt(conn, ip)
+            is_open = await store.login_open(conn)
+            admitted = is_open and await login.count_attempt(conn, ip)
+        if not is_open:
+            return not_found()
         if not admitted or not same_origin(request):
             return login_failed()
         tx = request.cookies.get(COOKIE)
@@ -203,7 +207,7 @@ def routes(provider: Provider) -> list[Route]:
             fields = (_field(form, name) for name in ("login", "password", "code"))
             subject = await login.check_login(conn, *fields, ip)
             await store.event(conn, "login", pending["client_id"], subject is not None, None, ip)
-            if subject is None or not await store.set_login_ok(conn, tx):
+            if subject is None or not await store.set_login_ok(conn, tx, subject):
                 return login_failed()
         return RedirectResponse("/consent", status_code=303, headers=HEADERS)
 
@@ -224,9 +228,9 @@ def routes(provider: Provider) -> list[Route]:
 
     async def consent_post(request: Request) -> Response:
         """POST `/consent`: Origin / `Sec-Fetch-Site` → cookie, window, live logged-in pending
-        (else 404) → CSRF → consume the row; «Разрешить» → `provider.grant` with the checked
-        `tg:*`, close the window; «Отмена» → `access_denied`. 303 to the callback with
-        `redirect_uri`, `state` from the DB. One transaction."""
+        (else 404) → CSRF → consume the row; «Разрешить» with a requested `tg:*` checked →
+        `provider.grant`, close the window; «Отмена» or nothing checked → `access_denied`. 303
+        to the callback with `redirect_uri`, `state` from the DB. One transaction."""
         if config.fernet is None:
             return not_found()
         if not same_origin(request):
@@ -245,12 +249,12 @@ def routes(provider: Provider) -> list[Route]:
             pending = await store.take_pending(conn, tx)
             if pending is None:
                 return not_found()
-            if _field(form, "action") == "allow":
-                checked = [s for s in form.getlist("scope") if s in TG_SCOPES]
+            params = pending["params"]
+            checked = [s for s in form.getlist("scope") if s in TG_SCOPES and s in params["scopes"]]
+            if _field(form, "action") == "allow" and checked:
                 url = await provider.grant(conn, pending, checked)
                 await store.close_login(conn)
             else:
-                params = pending["params"]
                 url = construct_redirect_uri(
                     params["redirect_uri"], error="access_denied", state=params["state"]
                 )

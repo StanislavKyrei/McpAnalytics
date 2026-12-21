@@ -1,5 +1,6 @@
 """OAuth storage (`app/oauth/store.py`): digest, events, clients, login window."""
 
+import asyncio
 import hashlib
 from datetime import UTC, datetime, timedelta
 
@@ -107,6 +108,52 @@ async def test_add_client_evicts_oldest_without_tokens_or_refuses(db):
     assert await _clients(db) == ["a-with-token", "c-free", "d"]
 
 
+async def test_add_client_keeps_clients_mid_login(db):
+    """A live pending request or an unused live code keeps a client (idle or at the cap); an
+    expired pending, a used or an expired code does not."""
+    await set_state(db, "oauth_clients_max", 4)
+    for client_id in ("a-pending", "b-code", "c-done", "d-old-pending"):
+        await db.execute(CLIENT, (client_id, OLD))
+    pending = (
+        "INSERT INTO oauth_authz_requests (tx_hash, client_id, params, expires_at)"
+        " VALUES (%s, %s, '{}', now() + %s)"
+    )
+    await db.execute(pending, ("p1", "a-pending", HOUR))
+    await db.execute(pending, ("p2", "d-old-pending", -HOUR))
+    code = (
+        "INSERT INTO oauth_codes (code_hash, client_id, subject, scopes, requested_scopes,"
+        " resource, code_challenge, redirect_uri, redirect_uri_provided_explicitly, expires_at,"
+        " used_at) VALUES (%s, %s, '1', '{}', '{}', 'r', 'c', 'u', true, now() + %s, %s)"
+    )
+    await db.execute(code, ("k1", "b-code", HOUR, None))
+    await db.execute(code, ("k2", "c-done", HOUR, datetime.now(UTC)))
+    assert await store.add_client(db, "e", {}) is True  # idle cleanup: c-done, d-old-pending
+    assert await _clients(db) == ["a-pending", "b-code", "e"]
+    await set_state(db, "oauth_clients_max", 3)
+    assert await store.add_client(db, "f", {}) is True  # evicts e, the only free one
+    assert await _clients(db) == ["a-pending", "b-code", "f"]
+
+
+async def test_add_client_cap_holds_under_parallel_registrations(db_commit):
+    """The second registration waits for the first one's commit, then counts its row."""
+    async with (
+        await psycopg.AsyncConnection.connect(db_commit) as a,
+        await psycopg.AsyncConnection.connect(db_commit) as b,
+    ):
+        await set_state(a, "oauth_clients_max", 2)
+        await a.execute(CLIENT, ("busy", NEW))
+        await a.execute(TOKEN, ("t-busy", "busy", HOUR, None))
+        await a.commit()
+        assert await store.add_client(a, "a", {}) is True
+        second = asyncio.create_task(store.add_client(b, "b", {}))
+        await asyncio.sleep(0.3)
+        assert not second.done()
+        await a.commit()
+        assert await second is True  # evicted `a`, the oldest free client
+        await b.commit()
+        assert await _clients(b) == ["b", "busy"]
+
+
 async def test_login_window(db):
     assert await store.login_open(db) is False  # default None
     now = (await (await db.execute("SELECT now()")).fetchone())[0]
@@ -169,14 +216,16 @@ async def test_pending_find_csrf_login_and_take(db):
     assert await store.set_csrf(db, "tx1", "csrf") is True
     assert (await store.get_pending(db, "tx1"))["csrf_hash"] == store.digest("csrf")
     assert await store.take_pending(db, "tx1") is None  # not logged in yet
-    assert await store.set_login_ok(db, "tx1") is True
+    assert await store.set_login_ok(db, "tx1", "2") is True
+    assert (await store.get_pending(db, "tx1"))["subject"] == "2"
     taken = await store.take_pending(db, "tx1")
     assert taken["params"] == PARAMS and taken["login_ok_at"] is None  # cleared by the consume
+    assert taken["subject"] == "2"
     # consumed: gone for every reader and writer
     assert await store.take_pending(db, "tx1") is None
     assert await store.get_pending(db, "tx1") is None
     assert await store.set_csrf(db, "tx1", "csrf2") is False
-    assert await store.set_login_ok(db, "tx1") is False
+    assert await store.set_login_ok(db, "tx1", "1") is False
 
 
 async def test_take_pending_once_across_transactions(db_commit):
@@ -185,7 +234,7 @@ async def test_take_pending_once_across_transactions(db_commit):
     async with await psycopg.AsyncConnection.connect(db_commit) as conn:
         await conn.execute(CLIENT, ("c1", NEW))
         await store.add_pending(conn, "tx", "c1", PARAMS)
-        await store.set_login_ok(conn, "tx")
+        await store.set_login_ok(conn, "tx", "1")
     async with (
         await psycopg.AsyncConnection.connect(db_commit) as late,
         await psycopg.AsyncConnection.connect(db_commit) as first,
@@ -211,7 +260,7 @@ async def test_pending_cap_counts_live_rows_and_cleans(db):
         [store.digest("a"), store.digest("b")]
     )
     # a consumed row frees its place
-    await store.set_login_ok(db, "a")
+    await store.set_login_ok(db, "a", "1")
     await store.take_pending(db, "a")
     assert await store.add_pending(db, "c", "c1", PARAMS) is True
 
@@ -307,7 +356,7 @@ async def test_revoke_family_code_and_all(db):
 
     await store.add_code(db, "code2", CODE_GRANT)
     await store.add_pending(db, "tx", "c1", PARAMS)
-    await store.set_login_ok(db, "tx")
+    await store.set_login_ok(db, "tx", "1")
     assert await store.revoke_all(db) == 2
     assert await store.get_token(db, "a3", "access") is None
     assert await store.use_code(db, "code2") is None

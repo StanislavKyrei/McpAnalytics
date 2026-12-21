@@ -21,7 +21,7 @@ from starlette.testclient import TestClient
 from app.mcp.server import AUTH
 from app.oauth import metadata, pages, store
 from app.oauth.config import RESOURCE
-from app.oauth.provider import SUBJECT, Provider
+from app.oauth.provider import Provider
 
 BASE_URL = "https://localhost"
 CALLBACK = "https://claude.ai/api/mcp/auth_callback"
@@ -67,7 +67,7 @@ def mint_token(url: str, scopes: list[str], client_id: str = "c1") -> str:
     access = secrets.token_urlsafe(32)
     grant = {
         "client_id": client_id,
-        "subject": SUBJECT,
+        "subject": "1",  # reader 1, as `check_login` returns it
         "scopes": scopes,
         "requested_scopes": scopes,
         "resource": RESOURCE,

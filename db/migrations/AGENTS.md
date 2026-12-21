@@ -4,7 +4,7 @@
 The only place the schema changes (Hard rule 7). Plain SQL, one file per change; `state` defaults are not inserted here (`app/common/state.py` `DEFAULTS`). What each file adds and what each table means: `docs/architecture/database.md`.
 
 ## Files
-`001_init.sql` (all tables, `pg_trgm`, card history trigger, `readers (1, 'owner')`) · `002_collector.sql` · `003_memory.sql` · `004_subscription.sql` · `005_review_fixes.sql` (integrity, `posts.norm`) · `006_dossier_text_dedup.sql` · `007_tg_read_marks.sql` · `008_oauth.sql` (OAuth tables, `tool_calls.client_id`, `subject`).
+`001_init.sql` (all tables, `pg_trgm`, card history trigger, `readers (1, 'owner')`) · `002_collector.sql` · `003_memory.sql` · `004_subscription.sql` · `005_review_fixes.sql` (integrity, `posts.norm`) · `006_dossier_text_dedup.sql` · `007_tg_read_marks.sql` · `008_oauth.sql` (OAuth tables, `tool_calls.client_id`, `subject`) · `009_oauth_review_fixes.sql` (`tool_calls.writes`, `oauth_authz_requests.subject`).
 
 ## Contracts
 - Name `NNN_name.sql`; next number = highest + 1. The runner creates `schema_migrations` itself and records each version once; advisory lock 7301; each file with its row in one transaction. Runs on `mcp` start and by `python -m app.common.migrate`; the collector waits while any is pending; tests build their template DB from these files.

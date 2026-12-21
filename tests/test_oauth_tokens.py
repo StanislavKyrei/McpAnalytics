@@ -35,7 +35,7 @@ def client(db_commit):
 async def consent(url: str, tx: str, scopes: list[str]) -> str:
     """What `/consent` will do: log in, consume the pending row, `grant` in one transaction."""
     async with await psycopg.AsyncConnection.connect(url) as conn:
-        assert await store.set_login_ok(conn, tx)
+        assert await store.set_login_ok(conn, tx, "1")
         pending = await store.take_pending(conn, tx)
         return await Provider(lambda: None).grant(conn, pending, scopes)
 

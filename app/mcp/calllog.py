@@ -37,17 +37,15 @@ INVITE_RE = re.compile(
 # `tool_calls.ok` is false if any answer line is an error: a whole-call `ERROR` or a batch item's
 # `<n>. ERROR` (`remember`, `channels` targets; A14).
 ERROR_LINE = re.compile(r"(?m)^(\d+\. )?ERROR")
-# Writes of `tool` by `subject` in the last hour (`state.write_limits`): `ok` rows, `channels`
-# `list` 0, `add` the stored `targets` (as `_over`), else 1; index `tool_calls_subject_at_idx`.
+# Writes of `tool` by `subject` in the last hour (`state.write_limits`): the `writes` stored with
+# each call (`_writes`; a batch with some item errors counts too); index
+# `tool_calls_subject_at_idx`.
 USED = """
-SELECT COALESCE(sum(CASE WHEN tool <> 'channels' THEN 1
-                         WHEN args->>'action' = 'list' THEN 0
-                         WHEN args->>'action' = 'add' AND jsonb_typeof(args->'targets') = 'array'
-                           THEN jsonb_array_length(args->'targets')
-                         ELSE 1 END), 0)
-FROM tool_calls
-WHERE subject = %(subject)s AND at > now() - interval '1 hour' AND tool = %(tool)s AND ok
+SELECT COALESCE(sum(writes), 0) FROM tool_calls
+WHERE subject = %(subject)s AND at > now() - interval '1 hour' AND tool = %(tool)s
 """
+# Held until the call's row commits: parallel writes of one subject are checked one by one.
+LOCK = "SELECT pg_advisory_xact_lock(hashtext('write_limits'), hashtext(%s))"
 
 Tool = Callable[..., Awaitable[str]]
 
@@ -95,17 +93,36 @@ def strip_texts(args: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _insert(
-    conn: AsyncConnection, tool: str, args: dict, ms: int, out_chars: int | None, ok: bool
+    conn: AsyncConnection,
+    tool: str,
+    args: dict,
+    ms: int,
+    out_chars: int | None,
+    ok: bool,
+    writes: int = 0,
 ) -> None:
     """The row with the caller's `client_id`, `subject` from the SDK `get_access_token()` (the
     token itself is never stored); both NULL without a token (the in-memory `Client(mcp)`)."""
     token = get_access_token()
     client_id, subject = (token.client_id, token.subject) if token else (None, None)
     await conn.execute(
-        "INSERT INTO tool_calls (tool, args, ms, out_chars, ok, client_id, subject)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s)",
-        (tool, Jsonb(strip_texts(args)), ms, out_chars, ok, client_id, subject),
+        "INSERT INTO tool_calls (tool, args, ms, out_chars, ok, client_id, subject, writes)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+        (tool, Jsonb(strip_texts(args)), ms, out_chars, ok, client_id, subject, writes),
     )
+
+
+def _writes(tool: str, args: dict[str, Any]) -> int:
+    """The writes a call counts against `write_limits`: 0 without a token (no limit) or for a
+    read (`channels list` and an unknown `channels` action included), `channels add` the
+    number of its `targets`, else 1."""
+    action = args.get("action") if tool == "channels" else None
+    if get_access_token() is None or (tool == "channels" and action not in CHANNELS):
+        return 0
+    if needed(tool, action) == READ:
+        return 0
+    targets = args.get("targets")
+    return len(targets) if action == "add" and isinstance(targets, list) else 1
 
 
 def _denied(tool: str) -> str | None:
@@ -122,22 +139,19 @@ def _denied(tool: str) -> str | None:
 
 async def _over(conn: AsyncConnection, tool: str, args: dict[str, Any]) -> str | None:
     """The `limit` line if this call's writes would pass `write_limits[tool]` for the caller's
-    `subject` in the last hour (`USED`; legacy counts under `legacy`), else None. No check
-    without a token (the in-memory `Client(mcp)`), for a read (`channels list` included), an
-    unknown `channels` action or one the token lacks the scope of (the tool answers those),
-    or a tool missing from `write_limits`. `channels add` counts its `targets`."""
+    `subject` in the last hour (`USED` under `LOCK`; legacy counts under `legacy`), else None.
+    No check without a token (the in-memory `Client(mcp)`), for a read (`_writes` 0), a
+    `channels` action the token lacks the scope of (the tool answers it), or a tool missing
+    from `write_limits`."""
     token = get_access_token()
+    writes = _writes(tool, args)
     action = args.get("action") if tool == "channels" else None
-    if token is None or (tool == "channels" and action not in CHANNELS):
-        return None
-    scope = needed(tool, action)
-    if scope == READ or scope not in token.scopes:
+    if not writes or needed(tool, action) not in token.scopes:
         return None
     limit = (await get_state(conn, "write_limits")).get(tool)
     if limit is None:
         return None
-    targets = args.get("targets")
-    writes = len(targets) if action == "add" and isinstance(targets, list) else 1
+    await conn.execute(LOCK, (token.subject,))
     cur = await conn.execute(USED, {"subject": token.subject, "tool": tool})
     used = (await cur.fetchone())[0]
     if used + writes <= limit:
@@ -155,7 +169,8 @@ def logged(tool: str) -> Callable[[Tool], Tool]:
     The wrapper takes a pool connection, checks the token's scope (`require_scope`) and the
     caller's hourly write limit (`_over`): a refusal is the answer line, `fn` is not run,
     `ok=false`; else it runs `fn` in its transaction. Either way it adds a `tool_calls` row in
-    the same commit; `ok` = no output line matches `ERROR_LINE`. An
+    the same commit; `ok` = no output line matches `ERROR_LINE`; `writes` = `_writes` unless the
+    answer is a whole-call `ERROR` (then 0). An
     exception rolls the tool back, logs `ok=false`, goes to the server log as `tool <name>
     failed: ` + `trace`
     (class and frames, never its text: psycopg `DETAIL` holds row values) and is replaced by
@@ -183,7 +198,9 @@ def logged(tool: str) -> Callable[[Tool], Tool]:
                     log.error("tool %s failed: %s", tool, trace(e))
                     raise RuntimeError(f"{tool} failed ({type(e).__name__})") from None
                 ms = int((time.monotonic() - start) * 1000)
-                await _insert(conn, tool, args, ms, len(out), not ERROR_LINE.search(out))
+                ok = not ERROR_LINE.search(out)
+                writes = 0 if out.startswith("ERROR") else _writes(tool, args)
+                await _insert(conn, tool, args, ms, len(out), ok, writes)
             return out
 
         # MCP builds the argument schema from the signature: hide `conn`.

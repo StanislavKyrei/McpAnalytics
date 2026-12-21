@@ -34,8 +34,6 @@ SCOPE_MAX = 512
 AUTH_METHOD_MAX = 40
 # Right-to-left letters could make a client name read differently on the consent page.
 RTL = ("R", "AL")
-# The resource owner: `str(readers.id)` of the one reader (`app/mcp/tools/status.py` `READER`).
-SUBJECT = "1"
 # `client_id` and `subject` of the legacy `MCP_TOKEN` Bearer (also the path secret via Caddy).
 LEGACY = "legacy"
 # Pending `params` copied into the code row and back into the SDK `AuthorizationCode`.
@@ -95,15 +93,16 @@ class Provider:
     async def grant(self, conn: AsyncConnection, pending: dict, scopes: list[str]) -> str:
         """Consent («Tokens»): write a code (`oauth_code_s`) for the consumed `pending` row and
         return the client's callback with `code` and `state`. Granted = the requested scopes
-        (request order) that are in `scopes`, plus `offline_access` if requested (no box).
-        Runs in the caller's transaction."""
+        (request order) that are in `scopes`, plus `offline_access` if requested (no box);
+        subject = the one that logged in (`pending["subject"]`). Runs in the caller's
+        transaction."""
         params = pending["params"]
         asked = params["scopes"]
         granted = [s for s in asked if s in scopes or s == OFFLINE]
         code = secrets.token_urlsafe(32)
         grant = {
             "client_id": pending["client_id"],
-            "subject": SUBJECT,
+            "subject": pending["subject"],
             "scopes": granted,
             "requested_scopes": asked,
             **{k: params[k] for k in CODE_PARAMS},

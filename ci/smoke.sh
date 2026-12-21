@@ -217,7 +217,7 @@ logs_clean
 
 step "POST /login counts the real client IP, not X-Forwarded-For"
 dc exec -T mcp python -m app.cli.oauth open 5 >/dev/null || fail "oauth open 5 failed"
-# count_attempt runs before the Origin, cookie and pending checks: no Origin → 400.
+# The window is open, so count_attempt runs before the Origin, cookie and pending checks: no Origin → 400.
 expect "POST /login with X-Forwarded-For" \
   "$(req -H "X-Forwarded-For: 1.2.3.4" --data-binary "login=smoke" https://localhost/login)" 400
 keys=$(dc exec -T postgres psql -U "$DB_USER" -d "$DB_NAME" -tAc \
