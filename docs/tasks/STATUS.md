@@ -17,4 +17,4 @@ The author's steps: `docs/CHECKLIST.md` «Открытые шаги».
 | P9 — public MIT license | task/P9-license | done | 149ef19 |
 | P10 — AGENTS.md, English agent docs, docs checked against the code | task/P10-agents-md | done | — |
 | P11 — git workflows, CI on PRs, smoke tests, deploy of a green main | task/P11-ci-workflows | done | b11bf7c |
-| P12 — fixes from the S01–S19 audit | task/P12-audit-fixes | stopped: 1.7 — author: PR, merge, deploy, SHOW log_error_verbosity | — |
+| P12 — fixes from the S01–S19 audit | task/P12-audit-fixes | done | 5095332 |
