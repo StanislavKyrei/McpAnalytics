@@ -17,6 +17,8 @@ Source: concept «Database». On a mismatch the code (`db/migrations/`) is right
 | `005_review_fixes.sql` | integrity held by the schema (N26, A17): `posts_channel_post_uq` `UNIQUE (channel_id, id)` (target of the memory foreign keys), `posts_dup_of_check` `CHECK (dup_of <> id)`, `posts_dup_idx` on `dup_of` where set (A6); generated `posts.norm` + trigram GIN `posts_norm_trgm_idx` (A5); `dossier_post_channel_fk`, `forecasts_post_channel_fk` `FOREIGN KEY (channel_id, post_id) REFERENCES posts (channel_id, id)`; `forecasts_closed_check` `CHECK ((status = 'open') = (closed_at IS NULL))`; unique `dossier_note_uq` on `dossier (topic_id, text) WHERE kind = 'note'`; unique `channels_invite_uq` on `invite` where set; drops `cards_text_check`, `cards_head_check` (A15); trigger `read_state_forward_trg` (`BEFORE UPDATE`, `read_state_forward()`) |
 | `006_dossier_text_dedup.sql` | drops `dossier_ref_uq`; unique `dossier_ref_text_uq` on `dossier (COALESCE(channel_id, 0), topic_id, post_id, md5(text)) WHERE post_id IS NOT NULL` (no `kind`: rows with different texts may cite one post in a topic) |
 | `007_tg_read_marks.sql` | `channels.tg_read_id bigint NOT NULL DEFAULT 0` (msg_id up to which the collector marked the channel read in Telegram) |
+| `008_oauth.sql` | OAuth (P13, `oauth.md` «Tables»): `oauth_clients`, `oauth_authz_requests`, `oauth_codes`, `oauth_tokens` (`kind` `CHECK`, indexes `oauth_tokens_family_idx`, `oauth_tokens_code_idx`), `users`, `login_attempts`, `oauth_events`; `tool_calls.client_id`, `tool_calls.subject` (`text`, nullable) and index `tool_calls_subject_at_idx (subject, at)` |
+| `009_oauth_review_fixes.sql` | `tool_calls.writes int` (what a call counts against `write_limits`; NULL on older rows), `oauth_authz_requests.subject text` (who logged in, set with `login_ok_at`) |
 
 ## Tables
 - `channels` — one row per source. `status` ∈ `new, joining, active, paused, archived, error` (`CHECK`); `username` unique case-insensitively (`channels_username_uq` on `lower(username)`, NULLs allowed); `tg_id` unique (`channels_tg_id_key`: `joins.py` `TG_ID_KEY` matches this name to detect a duplicate channel, N23). Also `kind` (`telegram`), `access_hash`, `title`, `side`, `error`, `added_at`. `invite` is a secret: never returned by MCP, never logged. `last_collected_id` only grows. `invite` is unique where set (`channels_invite_uq`, 005). `joined_at` is set only on a real join (002). `old_usernames` holds replaced usernames, each once, a case-only change is not a rename (002); filled at identification (`Joiner._save`) and by the channels check once per `recheck_hours` (`recheck.check_channels`, `active`/`paused` only), so a rename shows up within `recheck_hours`. `member` = the account is in the channel, default `false`; `history_days` = history depth of this channel, NULL = `state.history_days`, `CHECK (history_days BETWEEN 1 AND 365)` (004). `tg_read_id` = the read mark already sent to Telegram (`app/collector/readmarks.py`), only grows by `GREATEST`, 0 = none (007). `last_polled_at` = the last successful collect of an `active` channel (`poll.py` `POLLED`); on a `new`/`joining` row it is the time of the last answered invite check (`joins.py` `CHECKED`): a row with «заявка подана, ждём одобрения» is checked again only `recheck_hours` later (N24); other statuses do not use it.
@@ -47,13 +49,24 @@ Each function takes a connection; the caller owns the transaction.
 
 ### Service
 - `digests (reader_id, scope, posts_count, text)` — saved by `mark_read`; `scope` = its `scope` argument (a part's label, `часть 1/3 · Экономика`), else the group, else `all`; the same text is not saved twice.
-- `tool_calls (at, tool, args jsonb, ms, out_chars, ok)` — every MCP call (`app/mcp/calllog.py`); no memory or digest texts in `args` (`TEXT_KEYS`). Both tables grow without cleanup (A23).
+- `tool_calls (at, tool, args jsonb, ms, out_chars, ok, client_id, subject, writes)` — every MCP call (`app/mcp/calllog.py`); no memory or digest texts in `args` (`TEXT_KEYS`). `client_id`, `subject` (008) = the caller's OAuth identity (`calllog._insert`, from `get_access_token()`; legacy: `legacy`, `legacy`), NULL without a token (the in-memory `Client(mcp)`); never the token; index `tool_calls_subject_at_idx (subject, at)` serves the write-limit count, the sum of `writes` (009; `oauth.md` «Write limits»). Both tables grow without cleanup (A23).
+
+### OAuth (008)
+Meaning, writers and cleanup: `oauth.md` «Tables». Codes, tokens, `tx` and CSRF are stored only as sha256 hex (`*_hash` columns), all times `timestamptz`, TTLs against the DB `now()`.
+- `oauth_clients (client_id PK, info jsonb NOT NULL, created_at)`.
+- `oauth_authz_requests (tx_hash PK, client_id, params jsonb NOT NULL, csrf_hash, login_ok_at, subject, created_at, expires_at NOT NULL)` — pending requests; `subject` (009) is set with `login_ok_at`.
+- `oauth_codes (code_hash PK, client_id, subject, scopes text[], requested_scopes text[], resource, code_challenge, redirect_uri, redirect_uri_provided_explicitly, created_at, expires_at, used_at)`.
+- `oauth_tokens (token_hash PK, kind, client_id, subject, scopes, requested_scopes, resource, family_id uuid, code_hash, created_at, expires_at, used_at, grace_used_at, revoked_at)`; `kind` ∈ `access, refresh` (`CHECK`); indexes `oauth_tokens_family_idx`, `oauth_tokens_code_idx`.
+- `client_id` of pending, codes and tokens → `oauth_clients ON DELETE CASCADE` (deleting a client drops its rows). Only `used_at`, `grace_used_at`, `revoked_at`, `csrf_hash`, `login_ok_at`, `code_hash` may be NULL there.
+- `users (id PK, login UNIQUE, reader_id UNIQUE → readers, password_hash, totp_secret bytea (Fernet), last_totp_step bigint DEFAULT 0, created_at, reset_at)` — one login per reader.
+- `login_attempts (key PK, window_start, count, fails, next_at)` — `key` = IP, its `/64` for IPv6, or `'global'`; `count`, `fails` default 0.
+- `oauth_events (id bigserial PK, at, event, client_id, ok NOT NULL, detail, ip)` — `client_id` has no foreign key (events outlive clients, refused registrations have none); `ip` is `text`.
 - `state (key PK, value jsonb)` — tunables and service marks, see below.
 
 ## `state` keys
 `app/common/state.py`: `DEFAULTS` holds every key (`None` = no value until written); `get_state(conn, key)` returns the row value or the default (unknown key without a row → `KeyError`); `set_state(conn, key, value)` upserts a JSON value. The caller owns the transaction. No secrets in `state`. `tests/test_schema.py` `test_defaults_cover_concept_keys` checks that `DEFAULTS` equals the concept key list.
 
-Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code writes only `flood_until`, `join_flood_until`, `last_pass`, `last_recheck_at`, `guide`, `backup_pulled_at`. Readers: collector modules are `app/collector/*.py`, tools are `app/mcp/tools/*.py`. The collector reads its keys per pass (`tg.py` `Tg.create`) or per call, so a change applies without a restart.
+Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code writes only `flood_until`, `join_flood_until`, `last_pass`, `last_recheck_at`, `guide`, `backup_pulled_at`, `oauth_login_until`, `legacy_enabled`, `legacy_until`. Readers: collector modules are `app/collector/*.py`, tools are `app/mcp/tools/*.py`, OAuth modules (`store.py`, `provider.py`, `login.py`) are `app/oauth/*.py` (design: `oauth.md` «State keys»; the code lands in later P13 subtasks). The collector reads its keys per pass (`tg.py` `Tg.create`) or per call, so a change applies without a restart.
 
 | Key | Default | Meaning | Read (r) / written (w) by |
 |---|---|---|---|
@@ -95,5 +108,27 @@ Tunables are written only by hand SQL on the server (`docs/CHECKLIST.md`); code 
 | `gap_days` | 7 | window (days of post `date`) of the `status` line `gaps`: missing message ids per channel | r `status` |
 | `backup_pulled_at` | — | ISO 8601 UTC of the last backup pull to the PC | w `ops/pull-backup.sh` (`psql` over SSH); r `status` |
 | `guide` | — | rules text (JSON string) overriding `app/mcp/guide.md` when set and not empty | r `guide`; r/w/delete `app/cli/guide.py` (`ops/guide.sh`) |
+| `oauth_login_until` | — | ISO 8601 UTC end of the login window; `/login`, `/consent` answer 404 unless it is in the future | r `store.py` `login_open`; w `store.py` `open_login`, `close_login` (`app/cli/oauth.py` `open` / `close`, a successful consent) |
+| `oauth_login_open_min` | 10 | default minutes of `ops/oauth.sh open` | r `app/cli/oauth.py` |
+| `oauth_login_open_max_min` | 60 | ceiling of `ops/oauth.sh open` minutes | r `app/cli/oauth.py` |
+| `oauth_pending_max` | 3 | live pending authorize rows at once; more → `temporarily_unavailable` | r `store.py` `add_pending` |
+| `oauth_pending_s` | 300 | pending authorize row lifetime (s) | r `store.py` `add_pending` |
+| `oauth_code_s` | 60 | authorization code lifetime (s) | r `store.py` `add_code` |
+| `oauth_access_s` | 3600 | access token lifetime (s) | r `store.py` `add_pair` |
+| `oauth_refresh_days` | 30 | refresh token lifetime, sliding with rotation | r `store.py` `add_pair` |
+| `refresh_grace_s` | 10 | one reuse of a rotated refresh token by the same client within this time | r `store.py` `get_token`, `use_grace` |
+| `oauth_redirect_uris` | [`https://claude.ai/api/mcp/auth_callback`, `https://claude.com/api/mcp/auth_callback`] | redirect URIs DCR accepts (exactly one per client) | r `provider.py` `register_client` |
+| `oauth_clients_max` | 20 | registered clients; the oldest client not in use (no live token, pending row or unused code) is evicted, full → refused | r `provider.py` `register_client` |
+| `oauth_client_idle_s` | 3600 | life of a client not in use (s) | r `provider.py`, `store.py` |
+| `oauth_register_per_min` | 10 | registrations a minute, global | r `provider.py` `register_client` |
+| `oauth_events_days` | 30 | `oauth_events` older than this are cleaned | r `store.py` |
+| `oauth_events_max` | 50000 | `oauth_events` rows kept | r `store.py` |
+| `login_ip_per_hour` | 10 | POST `/login` per IP key (`/64` for IPv6) an hour | r `login.py` `count_attempt` |
+| `login_per_hour` | 30 | POST `/login` in total an hour | r `login.py` `count_attempt` |
+| `login_delay_s` | 2 | base delay after a failed login, doubled per failure | r `login.py` `count_attempt` |
+| `login_delay_max_s` | 300 | login delay ceiling | r `login.py` `count_attempt` |
+| `legacy_enabled` | true | legacy secrets (`MCP_TOKEN`, path secret) accepted | r `provider.py` `load_access_token`; w `app/cli/oauth.py` (`ops/oauth.sh legacy`) |
+| `legacy_until` | — | ISO 8601 UTC moment legacy ends: `ops/oauth.sh legacy until <date>` = the start of that day in `state.timezone` (none = no end) | r `provider.py` `load_access_token`; w `app/cli/oauth.py` (`ops/oauth.sh legacy until`) |
+| `write_limits` | `{"mark_read": 20, "remember": 30, "memory_rewrite": 60, "channels": 60}` | writes an hour per subject (`oauth.md` «Write limits») | r `app/mcp/calllog.py` `logged` |
 
 New keys follow `docs/RECIPES.md` recipe 2: add to `DEFAULTS`, the concept list and this table in the same change.

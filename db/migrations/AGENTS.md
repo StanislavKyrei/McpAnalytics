@@ -4,7 +4,7 @@
 The only place the schema changes (Hard rule 7). Plain SQL, one file per change; `state` defaults are not inserted here (`app/common/state.py` `DEFAULTS`). What each file adds and what each table means: `docs/architecture/database.md`.
 
 ## Files
-`001_init.sql` (all tables, `pg_trgm`, card history trigger, `readers (1, 'owner')`) · `002_collector.sql` · `003_memory.sql` · `004_subscription.sql` · `005_review_fixes.sql` (integrity, `posts.norm`) · `006_dossier_text_dedup.sql` · `007_tg_read_marks.sql`.
+`001_init.sql` (all tables, `pg_trgm`, card history trigger, `readers (1, 'owner')`) · `002_collector.sql` · `003_memory.sql` · `004_subscription.sql` · `005_review_fixes.sql` (integrity, `posts.norm`) · `006_dossier_text_dedup.sql` · `007_tg_read_marks.sql` · `008_oauth.sql` (OAuth tables, `tool_calls.client_id`, `subject`) · `009_oauth_review_fixes.sql` (`tool_calls.writes`, `oauth_authz_requests.subject`).
 
 ## Contracts
 - Name `NNN_name.sql`; next number = highest + 1. The runner creates `schema_migrations` itself and records each version once; advisory lock 7301; each file with its row in one transaction. Runs on `mcp` start and by `python -m app.common.migrate`; the collector waits while any is pending; tests build their template DB from these files.
@@ -14,6 +14,7 @@ The only place the schema changes (Hard rule 7). Plain SQL, one file per change;
   - `cards_channel_uq` on `COALESCE(channel_id, 0)` — card key 0 = `_global`; `cards_history_trg` — card versions for `memory_rewrite` and `card-restore`.
   - `dossier_ref_text_uq` (006), `dossier_note_uq`, `forecasts_post_statement_uq` — `ON CONFLICT DO NOTHING` in `remember`, `DROP_REPEATS` in `topic-merge`.
   - Indexes asserted by `tests/test_query_plans.py`: `posts_tsv_idx`, `posts_trgm_idx` (`search`), `posts_ch_date_idx`, `posts_grouped_idx`, `posts_dup_idx`, `posts_norm_trgm_idx` (`dedup.MATCHES`).
+  - OAuth (008): `*_hash` primary keys of `oauth_authz_requests`, `oauth_codes`, `oauth_tokens` (sha256 hex only, never the value); their `client_id` `ON DELETE CASCADE` (client eviction); `oauth_tokens_family_idx`, `oauth_tokens_code_idx` (family and code revocation); `tool_calls_subject_at_idx` (write-limit count).
   - `posts.norm` (generated, 005) is the only definition of the normalization (`tests/test_schema.py` `test_posts_norm`): changing it is a new migration.
 - Each length limit has one source: card `text`/`head` only `state` (`card_max`, `head_max`; no DB `CHECK` since 005), `dossier.text` only `state.entry_max`, `forecasts.statement` ≤ 400 a DB `CHECK` mirrored by `remember.STATEMENT_MAX`.
 - Hard rule 5 in the DB: `dossier` `CHECK` (a channel row other than `summary` needs `post_id`) and `dossier_post_channel_fk`, `forecasts_post_channel_fk` (the post is of that channel; `_global` skips it). Hard rule 6: `read_state_forward_trg` keeps `read_until_id` at `GREATEST(OLD, NEW)`, silently. Hard rule 9: time columns are `timestamptz`; `date` columns hold days in `state.timezone`.

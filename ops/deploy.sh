@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Deploy tg-reader on the server. Run as deploy:
 #   cd /srv/tg-reader && ops/deploy.sh [--no-ci-check]   (or: bash ops/deploy.sh)
-# Order: secrets check in .env (lengths only, values never printed) -> git
+# Order: secrets check in .env (lengths and the OAUTH_KEY format only, values
+# never printed) -> git
 # fetch, clean main: no local changes, on branch main, HEAD an ancestor of the
 # upstream commit (@{u}) -> CI gate: that commit needs a successful `ci` push
 # run on GitHub (public API, no token) -> DB dump to backups/ (if postgres
@@ -19,6 +20,8 @@ ENV_FILE=.env
 # an empty MCP_PATH_SECRET would open //mcp.
 SECRETS="POSTGRES_PASSWORD MCP_PATH_SECRET MCP_TOKEN"
 SECRET_MIN=32
+# Fernet key (urlsafe base64 of 32 bytes) = app/oauth/config.py KEY_RE; without it OAuth login is off.
+OAUTH_KEY_RE='^[A-Za-z0-9_-]{43}=$'
 BACKUP_DIR=backups
 BACKUP_KEEP=5 # pre-deploy dumps kept; nightly dumps (ops/backup.sh, host cron) are separate
 DB_USER=tgreader
@@ -75,7 +78,7 @@ main() {
   cd "$APP_DIR"
   # Shell variables override .env in compose; make .env the only source.
   # shellcheck disable=SC2086 # SECRETS is a fixed list of names, split on purpose
-  unset $SECRETS
+  unset $SECRETS OAUTH_KEY
 
   step "secrets in $ENV_FILE"
   [ -f "$ENV_FILE" ] || die "$APP_DIR/$ENV_FILE not found; create it (docs/CHECKLIST.md, server and first deploy)"
@@ -85,6 +88,9 @@ main() {
     [ "${#value}" -ge "$SECRET_MIN" ] ||
       die "$name in $ENV_FILE is shorter than $SECRET_MIN characters; set it (openssl rand -hex 24) and re-run"
   done
+  value=$(env_value OAUTH_KEY)
+  [[ $value =~ $OAUTH_KEY_RE ]] ||
+    die "OAUTH_KEY in $ENV_FILE is missing or not a Fernet key (44 characters, urlsafe base64); set it (openssl rand -base64 32 | tr '+/' '-_') and re-run"
 
   # Deploy only pushed commits: a clean checkout of main, HEAD an ancestor of upstream.
   step "clean main"

@@ -1,0 +1,14 @@
+{
+  "resource": "https://localhost/mcp",
+  "authorization_servers": [
+    "https://localhost"
+  ],
+  "scopes_supported": [
+    "tg:read",
+    "tg:write",
+    "tg:delete"
+  ],
+  "bearer_methods_supported": [
+    "header"
+  ]
+}

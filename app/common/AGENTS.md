@@ -17,13 +17,13 @@ Config, DB connections, migration runner, `state` access, channel target parser,
 ## Contracts
 - Ref (`username/N`, `c/<tg_id>/N`) and cursor formats (module docstrings) live in memory rows and open chats: old forms keep parsing (a cursor without `p`; one without `k` is of either kind with no filter, N29). Recipe 4.
 - `CODES` = the concept code list (`tests/test_schema.py` `test_codes_match_concept`); `ToolError` with another code raises `ValueError`. The error line `ERROR <code>: <what>. <todo>.` is built only here (`echo` excepted).
-- `DEFAULTS` = the concept «`state` keys» list (`test_defaults_cover_concept_keys`). Meanings, readers and writers: `docs/architecture/database.md` «`state` keys». Code writes only `flood_until`, `join_flood_until`, `last_pass`, `last_recheck_at`, `guide`, `backup_pulled_at`; tunables change by hand SQL.
+- `DEFAULTS` = the concept «`state` keys» list (`test_defaults_cover_concept_keys`). Meanings, readers and writers: `docs/architecture/database.md` «`state` keys». Code writes only `flood_until`, `join_flood_until`, `last_pass`, `last_recheck_at`, `guide`, `backup_pulled_at`, `oauth_login_until`, `legacy_enabled`, `legacy_until`; tunables change by hand SQL.
 - `NOTIFY` (`channel_changed`) = `app/collector/poll.py` `CHANNEL`; lock 7301 here, 7302 is `poll.LOCK_ID`; the collector starts only when `pending()` is empty.
 - Connections: `POOL_MAX` per process (mcp, collector) + the collector's `LISTEN` + test workers fit postgres `max_connections=20`.
 - Hard rules here: secrets never in `repr` (2); `parse`, `resolve_ref`, `resolve_channel` never echo unparsed input (3); `add_target` finds by `lower(username)` or invite hash, keeps status and `history_days`, only adds groups, a concurrent add counts as known (6, N23); one transaction per migration file (7); `dates` shows `state.timezone`, returns UTC, a naive datetime is UTC (9).
 
 ## Traps
-- `get_state`: an unknown key without a row → `KeyError`; a row wins over the default; keys defaulting to `None` (`flood_until`, `join_flood_until`, `last_pass`, `last_recheck_at`, `backup_pulled_at`, `guide`) need a `None` check; times come back as ISO strings.
+- `get_state`: an unknown key without a row → `KeyError`; a row wins over the default; keys defaulting to `None` (`flood_until`, `join_flood_until`, `last_pass`, `last_recheck_at`, `backup_pulled_at`, `guide`, `oauth_login_until`, `legacy_until`) need a `None` check; times come back as ISO strings.
 - `get_state` / `set_state` never commit: inside a failed `logged` call the write rolls back.
 - `add_target` sends no `NOTIFY`: the caller runs `NOTIFY` in its transaction (delivered at commit).
 - `migrate.files` silently skips `.sql` files not named `NNN_name.sql`; a duplicate number raises `ValueError`.

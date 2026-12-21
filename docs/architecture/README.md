@@ -12,6 +12,7 @@ Topics hold the details; folder `AGENTS.md` files hold only what to watch when e
 - `memory.md` — levels, no duplicates, shared helpers, `memory_read`, `remember`, `memory_rewrite`, SSH commands (concept «Memory»)
 - `guide.md` — `app/mcp/guide.md` sections, serving and the `state.guide` override (concept «Rules, skill and scenarios»)
 - `deploy.md` — Caddy access, logs, server setup, deploy, backups, secret rotation, compose services and profiles, env names, CI, checking the `Caddyfile` (concept «Access, security, deployment»)
+- `oauth.md` — OAuth 2.1 server for the claude.ai connector (P13): flows, SDK facts, tables, `state` keys, scopes, tokens, login window, pages, metadata, write limits, Caddy routes, env, `ops/oauth.sh`, incident runbook, threats (concept «Access, security, deployment» → MCP access)
 
 ## Known problems
 

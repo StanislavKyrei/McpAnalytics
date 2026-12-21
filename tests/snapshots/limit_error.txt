@@ -1,0 +1,4 @@
+ERROR limit: remember allows 2 writes an hour, 2 used. Wait and retry later.
+ERROR limit: channels add allows 4 writes an hour, 3 used. Wait and retry later.
+ERROR limit: channels pause allows 4 writes an hour, 4 used. Wait and retry later.
+ERROR limit: remember allows 2 writes an hour, 2 used. Wait and retry later.

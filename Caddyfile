@@ -1,14 +1,20 @@
 # MCP entry point. Env (from .env via docker-compose.yml): MCP_DOMAIN, ALLOWED_IPS
 # (space-separated CIDRs), MCP_PATH_SECRET and MCP_TOKEN (32+ chars, checked by ops/deploy.sh
 # and by the caddy entrypoint in docker-compose.yml).
-# Only requests from ALLOWED_IPS that carry a secret reach mcp; everything else gets 404.
-# Request paths (may hold the secret) and Authorization never reach the logs.
+# From ALLOWED_IPS: the MCP and OAuth routes (the app checks tokens); from any IP: the browser
+# pages of the OAuth login; everything else gets an empty 404 (docs/architecture/oauth.md «Caddy»).
+# Request paths and queries (secret, code, state), Authorization, Referer, Cookie, Location and
+# Set-Cookie never reach the logs.
 {
 	# Error logs (e.g. a failed proxy) also carry the request: same filter as the access log.
 	log default {
 		format filter {
 			request>uri delete
 			request>headers>Authorization delete
+			request>headers>Referer delete
+			request>headers>Cookie delete
+			resp_headers>Location delete
+			resp_headers>Set-Cookie delete
 		}
 	}
 }
@@ -18,26 +24,47 @@
 		format filter {
 			request>uri delete
 			request>headers>Authorization delete
+			request>headers>Referer delete
+			request>headers>Cookie delete
+			resp_headers>Location delete
+			resp_headers>Set-Cookie delete
 		}
 	}
 
-	# Secret in the path: /<MCP_PATH_SECRET>/mcp -> mcp:8000/mcp
+	header Strict-Transport-Security "max-age=31536000"
+
+	# Each handle uses a named matcher, so the blocks keep this order; the IP check sits inside
+	# the matcher (a separate deny handle would be sorted after them).
+
+	# Legacy secret in the path: /<MCP_PATH_SECRET>/mcp -> mcp:8000/mcp, sent with the legacy
+	# Bearer MCP_TOKEN (a client Authorization is replaced), so it passes the app's token check.
 	@path_secret {
 		remote_ip {$ALLOWED_IPS}
 		path /{$MCP_PATH_SECRET}/mcp
 	}
 	handle @path_secret {
 		uri strip_prefix /{$MCP_PATH_SECRET}
+		reverse_proxy mcp:8000 {
+			header_up Authorization "Bearer {$MCP_TOKEN}"
+		}
+	}
+
+	# claude.ai (server side): /mcp always proxied (no valid token -> the app answers 401 with
+	# resource_metadata), the OAuth endpoints and the two metadata documents (exact paths).
+	@app {
+		remote_ip {$ALLOWED_IPS}
+		path /mcp /token /register /revoke /.well-known/oauth-authorization-server /.well-known/oauth-protected-resource/mcp
+	}
+	handle @app {
 		reverse_proxy mcp:8000
 	}
 
-	# Secret in a header: /mcp with Authorization: Bearer <MCP_TOKEN>
-	@bearer {
-		remote_ip {$ALLOWED_IPS}
-		path /mcp
-		header Authorization "Bearer {$MCP_TOKEN}"
-	}
-	handle @bearer {
+	# The reader's browser (any IP): authorize redirect, login and consent pages.
+	@browser path /authorize /login /consent
+	handle @browser {
+		request_body {
+			max_size 8KB
+		}
 		reverse_proxy mcp:8000
 	}
 

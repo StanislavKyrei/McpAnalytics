@@ -18,6 +18,7 @@ CODES = frozenset(
         "topic_full",
         "bad_cursor",
         "bad_args",
+        "insufficient_scope",
         "limit",
         "ref_limit",
         "server_error",

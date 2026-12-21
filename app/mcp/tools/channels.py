@@ -39,6 +39,7 @@ from app.mcp.tools.status import (
     _at,
     _clock,
 )
+from app.oauth.scopes import require_scope
 
 STATUSES = ("new", "joining", "active", "paused", "error", "archived")
 # action -> {status before: status after}; a status not listed is left as it is.
@@ -251,6 +252,7 @@ async def channels(
     link (targets: up to 30), pause, resume, archive, set_groups, set_side. Nothing is deleted."""
     if action not in ACTIONS:
         raise ToolError("bad_args", "unknown action", f"Use one of {', '.join(ACTIONS)}")
+    require_scope("channels", action)
     if action == "list":
         return await _list(conn, datetime.now(UTC))
     if action != "add" and (targets is not None or history_days is not None):
