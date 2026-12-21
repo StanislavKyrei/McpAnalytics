@@ -5,7 +5,7 @@ Documents around the code: what the system must do (`concept.md`), how work goes
 
 ## Files
 - `concept.md` — the requirements (English): decisions, collector, database, MCP server and tools, memory, guide and scenarios, access and deployment, tests. Large: `grep -n "^##"`, then read a section by range. Three tests parse it by anchors (`tests/AGENTS.md` «Traps»).
-- `architecture/README.md` + topics `collector.md`, `database.md`, `mcp-tools.md`, `memory.md`, `guide.md`, `deploy.md` — what the code does not show in a minute.
+- `architecture/README.md` + topics `collector.md`, `database.md`, `mcp-tools.md`, `memory.md`, `guide.md`, `deploy.md`, `oauth.md` — what the code does not show in a minute.
 - `RECIPES.md` — checklists for changes across modules; `/task` spreads a recipe's places over subtasks.
 - `audit/known-issues.md` — open problems only, IDs `A<n>` / `N<n>`; folder `AGENTS.md` «Known issues» cite them. `audit/licenses.md` — dependency licenses and how to check a new one.
 - `tasks/STATUS.md` — one row per task; `tasks/<ID>-<slug>.md` — the plan while a task runs (`/task` writes it, `/auto` ticks it and removes it at the end).

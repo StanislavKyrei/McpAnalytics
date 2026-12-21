@@ -4,8 +4,8 @@
 `python -m app.mcp` (container `mcp`): applies migrations, then serves Streamable HTTP. Reads posts and memory; writes only read marks, digests, memory rows, channel rows and groups. Never talks to Telegram, never deletes a channel or memory row; dangerous actions are `ops/` scripts. Details: `docs/architecture/mcp-tools.md`, `memory.md`, `guide.md`.
 
 ## Files
-- `server.py` — `INSTRUCTIONS`, tool registration with `READ_ONLY` / `WRITES` / `CHANNEL_ADMIN`, the pool, `/healthz`, `build_app`. `__main__.py` — migrate, then uvicorn.
-- `calllog.py` — `logged` (every call → `tool_calls`), `strip_texts` (texts and invites out of `args`), `ERROR_LINE`. `errors.py` — `tool_errors`.
+- `server.py` — `INSTRUCTIONS`, `PROVIDER` / `AUTH` (OAuth, `docs/architecture/oauth.md` «Server wiring»), tool registration with `READ_ONLY` / `WRITES` / `CHANNEL_ADMIN`, the pool, `/healthz`, the pages via `custom_route`, `build_app` (auth asserted, metadata routes first). `__main__.py` — migrate, then uvicorn.
+- `calllog.py` — `logged` (every call → `tool_calls`, with the token's `client_id`, `subject`; scope and write-limit checks), `_over` + SQL `USED` (hourly `state.write_limits`), `strip_texts` (texts and invites out of `args`), `ERROR_LINE`. `errors.py` — `tool_errors`.
 - `formatters.py` — pure: post head and block, `cut`, `Page` (budget `page_chars`), `ok`.
 - `parts.py` — pure: the plan of parts for `status`.
 - `memory_common.py` — topic names (`norm_topic`, virtual `FORECASTS` / `SHIFTS`), `topic_sizes`, `similar_titles`, `dossier_size`, forecast scores.
@@ -24,10 +24,13 @@
 - Logging: `strip_texts` drops texts, hides invites (Hard rule 3); a tool exception reaches the `mcp` log only as class and frames (`errors.trace`) and the client as `RuntimeError("<name> failed (<Class>)")` without a cause chain (N19).
 
 ## Traps
+- `/mcp` over HTTP needs a Bearer (OAuth or legacy) and HTTP tests send one (`tests/oauth_util.py` `mint_token`, `bearer`); the in-memory `Client(mcp)` bypasses auth (no token). `custom_route` routes are public: a new one must check access itself.
+- `logged` checks the OAuth scope before the tool (`app/oauth/scopes.py` `require_scope`; missing → the `insufficient_scope` line, `ok=false`, the tool does not run); `channels` is skipped there and checks per action right after `action in ACTIONS`: a new tool or action needs its entry in `scopes.TOOLS` / `CHANNELS` (`tests/test_oauth_scopes.py`). The in-memory `Client(mcp)` has no token, so every scope passes.
+- Then `logged` checks the hourly write limit (`_over`, `state.write_limits` per token `subject`, `ok` rows of `tool_calls` in the last hour, `channels add` by targets; over → the `limit` line, `ok=false`, the tool does not run; `docs/architecture/oauth.md` «Write limits»). No token = no limit; a new write tool needs its `write_limits` key to be limited; `USED` must count `channels` as `_over` does.
 - Order is `logged(name)(tool_errors(fn))`: a `ToolError` is an answer, so the call commits (writes before the raise stay) with `ok=false`; another exception rolls back. Validate before writing. `ok` is false for any `ERROR` line (`ERROR_LINE`, A14).
 - `remember.save` runs each item in a savepoint: a `ToolError` or `psycopg.Error` rolls back only that item (`server_error`, N39); a broken connection fails every later item.
 - `logged` imports `server.pool` late (circular) and drops `conn` from the schema; without `structured_output=False` every answer goes out twice.
-- Private helpers cross modules: `fetch_new._selected` (`mark_read`, `search`), `_Channel`, `_Post`, `_info`, `_links`, `_block` (`posts`); `posts.MIN_BLOCK` (`search`); `memory_read.TOPIC_ROWS` (`memory_rewrite`); `status._at`, `_clock`, `JOINED_24H` (`channels`); `status.READER` (`app/cli/refetch.py`); `memory_read` `CARDS`, `NAMES`, `_card`, `_index`, `_topic`, `_forecasts` (`app/cli/memory.py`); `tools/guide.py` `HEADING`, `SECTIONS`, `source`, `split` (`app/cli/guide.py`). Renaming one breaks its users.
+- Private helpers cross modules: `fetch_new._selected` (`mark_read`, `search`), `_Channel`, `_Post`, `_info`, `_links`, `_block` (`posts`); `posts.MIN_BLOCK` (`search`); `memory_read.TOPIC_ROWS` (`memory_rewrite`); `status._at`, `_clock`, `JOINED_24H` (`channels`); `status.READER` (`app/cli/refetch.py`, `app/cli/oauth.py`); `memory_read` `CARDS`, `NAMES`, `_card`, `_index`, `_topic`, `_forecasts` (`app/cli/memory.py`); `tools/guide.py` `HEADING`, `SECTIONS`, `source`, `split` (`app/cli/guide.py`). Renaming one breaks its users.
 - `NAME`, `READABLE`, `POST_KEY`, `DUP_HIDDEN`, `QUEUED`, `TO_IDENTIFY` are pasted by f-string and need aliases `c`, `p`; `DUP_HIDDEN` stays a scalar subquery and `FRESH` keeps `OFFSET 0` (`tests/test_query_plans.py`).
 - Topic live size has three copies: `status.TOPIC_SIZES`, `memory_common._SIZES`, `memory_read.TOPIC_ROWS`; change all three.
 - `status.REQUESTED` copies `app/collector/joins.py` `REQUESTED` (`test_list_queue_waits`).
@@ -38,8 +41,10 @@
 - Run the tool's test file (`tests/AGENTS.md`) and `tests/test_mcp_transport.py`; `formatters`, `memory_common`, shared SQL fragments → full suite.
 
 ## Known issues
-- A1 `page_chars` and the claude.ai answer limit not measured live.
+- A1 `page_chars` and the transport flags not measured against the claude.ai answer limit.
 - A3 ~600 posts a day give ~9 `full` pages.
 - A19 a post text can drive `channels` writes without confirmation.
 - A27 `echo` still registered, ignores `page_chars`.
 - N35 `status`, `channels`, `remember` are cut, not paged.
+- N49 scopes are hygiene, not a boundary (`channels` is one tool, legacy has all scopes).
+- N54 `_over` counts without a lock: parallel writes can pass the limit together.

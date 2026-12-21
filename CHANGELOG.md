@@ -2,6 +2,21 @@
 
 Что менялось по заданиям. Подробности — планы в истории git (`git log -- docs/tasks`), ручные шаги автора — `docs/CHECKLIST.md`.
 
+## P13 — 2026-12-21
+
+OAuth 2.1 для коннектора claude.ai: свой сервер авторизации в `mcp` (SDK `mcp` 2.3.0, `auth_server_provider`). Ветка `task/P13-oauth`. Закрывает A18. Миграция `008_oauth`; новая прямая зависимость `cryptography` (уже была в `uv.lock`). Дизайн — `docs/architecture/oauth.md`.
+
+- **Пакет `app/oauth/`:** регистрация клиентов (DCR) только как публичных (`token_endpoint_auth_method=none`, отказ пишется в `oauth_events`), `/authorize` с проверкой `resource`, одноразовые коды PKCE S256 на 60 с, access-токены на час, refresh на 30 дней с ротацией и окном повтора 10 с (повтор вне окна отзывает цепочку), `/revoke`. В базе только sha256 токенов, кодов, `tx` и CSRF.
+- **Вход владельца:** страницы `/login` и `/consent` (русские тексты, CSP, cookie `__Host-`, CSRF, проверка `Origin`) работают только в окне `ops/oauth.sh open`; пароль (scrypt) и TOTP с защитой от повтора; паузы после неудач по IP/64 и общие; согласие показывает клиента, его возраст и возраст запроса, галочки `tg:read`, `tg:write`, `tg:delete`.
+- **Ключ `OAUTH_KEY`** (Fernet) шифрует секрет TOTP; без ключа вход по OAuth выключен. `ops/deploy.sh` отказывает без верного ключа в `.env`.
+- **Права и лимиты:** каждый инструмент и действие `channels` требуют свой scope (`ERROR insufficient_scope: …`, новый код); пишущие вызовы ограничены в час на владельца (`state.write_limits`, `ERROR limit: …`); `tool_calls` получили `client_id` и `subject`.
+- **Метаданные:** `/.well-known/oauth-authorization-server` и `/.well-known/oauth-protected-resource/mcp` (снапшоты); `/mcp` без токена → 401 с `resource_metadata=`.
+- **Caddy:** маршруты OAuth (служебные — только с `ALLOWED_IPS`, `/authorize`, `/login`, `/consent` — откуда угодно, тело до 8 КБ), HSTS, фильтры логов без пути запроса, `Authorization`, `Cookie`, `Location`, `Set-Cookie`. Маршрут секрета в пути передаёт `MCP_TOKEN` заголовком, токен проверяет `mcp`.
+- **`ops/oauth.sh`:** `user-create`, `user-reset`, `open`, `close`, `unlock`, `legacy on|off|until`, `clients`, `tokens`, `events`, `revoke-all`, `after-restore`. `ops/restore.sh` на рабочей базе запускает `after-restore`; `ops/rotate-secret.sh token` пересоздаёт `mcp` и `caddy`.
+- **Старый доступ** (секрет в пути, `MCP_TOKEN`) работает до P14 под `subject` `legacy`; выключается `ops/oauth.sh legacy off` или `until <дата>`.
+- **Smoke:** 401 на `/mcp`, метаданные, закрытое окно входа, `X-Forwarded-For` не подменяет IP, в логах нет `code=`, `state=` и секретов.
+- **Реестр:** A18 закрыт, A1 переписан, новые N49–N56. **Чек-лист:** `OAUTH_KEY`, владелец OAuth, подключение коннектора, раздел «Утечка доступа», after-restore при восстановлении, шаги P13.8.1–P13.8.3 в «Открытых шагах».
+
 ## P12 — 2026-12-18
 
 Исправления по внешнему аудиту S01–S19: пять подтверждённых находок, S01 — в реестр. Слито в `main` (`5095332`, PR #4). Без миграций, форматы ответов и снапшоты не менялись.

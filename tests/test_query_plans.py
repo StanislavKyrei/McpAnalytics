@@ -9,6 +9,7 @@ import pytest
 
 from app.collector.dedup import MATCHES, MERGE, MIN_CHARS, THRESHOLD
 from app.common.state import DEFAULTS
+from app.mcp.calllog import USED
 from app.mcp.tools.channels import LIST
 from app.mcp.tools.fetch_new import CAPTION, FRESH, LINKS
 from app.mcp.tools.mark_read import ADVANCE
@@ -151,3 +152,23 @@ async def test_heavy_queries_skip_seq_scan_on_posts(db):
     )
     full = {name: text for name, text in plans.items() if "Seq Scan on posts" in text}
     assert not full, "\n\n".join(f"{name}:\n{text}" for name, text in full.items())
+
+
+# 60 000 calls over 30 days, one every ~43 s, of three callers (OAuth `1`, `legacy`, none).
+CALLS = """
+INSERT INTO tool_calls (at, tool, args, ok, subject)
+SELECT now() - make_interval(secs => i * 43),
+       (ARRAY['status', 'remember', 'channels', 'mark_read'])[1 + i % 4],
+       '{"action": "add", "targets": ["a", "b"]}', i % 10 <> 0,
+       (ARRAY['1', 'legacy', NULL])[1 + i % 3]
+FROM generate_series(0, 59999) i;
+ANALYZE tool_calls;
+"""
+
+
+async def test_write_limit_count_uses_subject_index(db):
+    """`calllog.USED` (every write call over HTTP) reads the last hour of one subject through
+    `tool_calls_subject_at_idx`, not the whole log."""
+    await db.execute(CALLS)
+    text = await plan(db, USED, {"subject": "1", "tool": "channels"})
+    assert "tool_calls_subject_at_idx" in text and "Seq Scan" not in text, text

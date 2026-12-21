@@ -18,3 +18,4 @@ The author's steps: `docs/CHECKLIST.md` «Открытые шаги».
 | P10 — AGENTS.md, English agent docs, docs checked against the code | task/P10-agents-md | done | — |
 | P11 — git workflows, CI on PRs, smoke tests, deploy of a green main | task/P11-ci-workflows | done | b11bf7c |
 | P12 — fixes from the S01–S19 audit | task/P12-audit-fixes | done | 5095332 |
+| P13 — OAuth 2.1 authorization of the MCP server | task/P13-oauth | stopped: 8.1 — author: PR, merge, OAUTH_KEY in .env, deploy | — |

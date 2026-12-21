@@ -5,11 +5,14 @@
 # Asks to type the database name. Created if missing; then pg_restore --clean
 # --if-exists in one transaction (an error leaves the database as it was).
 # Live database only: collector and mcp are stopped first and started again
-# afterwards (mcp applies newer migrations on start). The check database is not
-# used by the services, so they keep running. Never `down`, never `-v`.
+# afterwards (mcp applies newer migrations on start), then OAuth after-restore
+# runs in mcp: every token, code and pending login revoked, the login window
+# closed, the legacy state and the last user reset printed. The check database
+# is not used by the services, so they keep running. Never `down`, never `-v`.
 # Exit 1: a failed pg_restore is reported first ("pg_restore failed; ...
 # unchanged"); a successful one with unhealthy services after the start ->
-# "restore done; services not healthy: see docker compose ps / logs".
+# "restore done; services not healthy: see docker compose ps / logs"; a failed
+# after-restore -> "restore done; after-restore failed: run ops/oauth.sh after-restore".
 set -euo pipefail
 
 APP_DIR=$(cd "$(dirname "$0")/.." && pwd)
@@ -74,6 +77,13 @@ if [ "$ok" != 1 ]; then
   exit 1
 fi
 [ "$healthy" = 1 ] || die "restore done; services not healthy: see docker compose ps / logs"
+
+if [ "$db" = "$LIVE_DB" ]; then
+  # The dump brings back tokens and a login window of its time: revoke and close them.
+  step "OAuth after-restore"
+  docker compose exec -T mcp python -m app.cli.oauth after-restore ||
+    die "restore done; after-restore failed: run ops/oauth.sh after-restore"
+fi
 
 psql -d "$db" -c "SELECT (SELECT count(*) FROM channels) AS channels, (SELECT count(*) FROM posts) AS posts"
 if [ "$db" != "$LIVE_DB" ]; then

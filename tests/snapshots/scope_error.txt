@@ -1,0 +1,2 @@
+ERROR insufficient_scope: remember needs tg:write. Tell the user to reconnect tg-reader and allow tg:write.
+ERROR insufficient_scope: channels archive needs tg:delete. Tell the user to reconnect tg-reader and allow tg:delete.

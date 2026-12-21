@@ -1,4 +1,4 @@
-"""Schema of `db/migrations/` (CHECKs, unique indexes, card_history trigger, tsv) and `state`."""
+"""Schema of `db/migrations/` (CHECKs, unique indexes, triggers, tsv, OAuth) and `state`."""
 
 import re
 from pathlib import Path
@@ -281,6 +281,111 @@ async def test_post_is_not_its_own_dup_and_invite_unique(db):
     await db.execute("INSERT INTO channels (invite) VALUES (NULL), (NULL)")
 
 
+OAUTH_CLIENT = "INSERT INTO oauth_clients (client_id, info) VALUES (%s, '{}')"
+PENDING = (
+    "INSERT INTO oauth_authz_requests (tx_hash, client_id, params, expires_at)"
+    " VALUES (%s, %s, '{}', now() + interval '5 minutes')"
+)
+CODE = (
+    "INSERT INTO oauth_codes (code_hash, client_id, subject, scopes, requested_scopes, resource,"
+    " code_challenge, redirect_uri, redirect_uri_provided_explicitly, expires_at)"
+    " VALUES (%s, %s, '1', '{tg:read}', '{tg:read}', 'https://localhost/mcp', 'ch',"
+    " 'https://claude.ai/api/mcp/auth_callback', true, now() + interval '1 minute')"
+)
+TOKEN = (
+    "INSERT INTO oauth_tokens (token_hash, kind, client_id, subject, scopes, requested_scopes,"
+    " resource, family_id, code_hash, expires_at)"
+    " VALUES (%s, %s, %s, '1', '{tg:read}', '{tg:read}', 'https://localhost/mcp',"
+    " gen_random_uuid(), 'c1', now() + interval '1 hour')"
+)
+
+
+async def test_oauth_keys_check_and_client_cascade(db):
+    """008: hash PKs, `oauth_tokens.kind` CHECK, deleting a client deletes its rows."""
+    await db.execute(OAUTH_CLIENT, ("a",))
+    await db.execute(OAUTH_CLIENT, ("b",))
+    await fails(db, psycopg.errors.UniqueViolation, OAUTH_CLIENT, ("a",))
+    await fails(
+        db, psycopg.errors.NotNullViolation, "INSERT INTO oauth_clients (client_id) VALUES ('c')"
+    )
+    for client in ("a", "b"):
+        await db.execute(PENDING, ("tx-" + client, client))
+        await db.execute(CODE, ("c-" + client, client))
+        await db.execute(TOKEN, ("t-" + client, "access", client))
+        await db.execute(TOKEN, ("r-" + client, "refresh", client))
+    await fails(db, psycopg.errors.UniqueViolation, PENDING, ("tx-a", "a"))
+    await fails(db, psycopg.errors.UniqueViolation, CODE, ("c-a", "a"))
+    await fails(db, psycopg.errors.UniqueViolation, TOKEN, ("t-a", "refresh", "a"))
+    await fails(db, psycopg.errors.CheckViolation, TOKEN, ("t-x", "id", "a"))
+    for query in (PENDING, CODE):
+        await fails(db, psycopg.errors.ForeignKeyViolation, query, ("x", "nobody"))
+    await fails(db, psycopg.errors.ForeignKeyViolation, TOKEN, ("x", "access", "nobody"))
+    await fails(
+        db,
+        psycopg.errors.NotNullViolation,
+        "INSERT INTO oauth_authz_requests (tx_hash, client_id, params) VALUES ('tx', 'a', '{}')",
+    )
+    row = await one(
+        db,
+        "SELECT csrf_hash, login_ok_at, created_at <= now() FROM oauth_authz_requests"
+        " WHERE tx_hash = 'tx-a'",
+    )
+    assert row == (None, None, True)
+    assert await one(
+        db, "SELECT used_at, grace_used_at, revoked_at FROM oauth_tokens WHERE token_hash = 'r-a'"
+    ) == (None, None, None)
+
+    await db.execute("DELETE FROM oauth_clients WHERE client_id = 'a'")
+    for table in ("oauth_authz_requests", "oauth_codes", "oauth_tokens"):
+        cur = await db.execute(f"SELECT DISTINCT client_id FROM {table}")
+        assert await cur.fetchall() == [("b",)], table
+
+
+async def test_users_and_login_attempts(db):
+    user = (
+        "INSERT INTO users (login, reader_id, password_hash, totp_secret)"
+        " VALUES (%s, %s, 'scrypt$x', %s)"
+    )
+    await db.execute(user, ("owner", 1, b"fernet"))
+    assert await one(db, "SELECT last_totp_step, reset_at FROM users") == (0, None)
+    await fails(db, psycopg.errors.UniqueViolation, user, ("owner", 2, b"x"))
+    await fails(db, psycopg.errors.UniqueViolation, user, ("other", 1, b"x"))  # one per reader
+    await fails(db, psycopg.errors.ForeignKeyViolation, user, ("other", 2, b"x"))
+    await fails(db, psycopg.errors.NotNullViolation, user, ("other", 1, None))
+
+    attempt = "INSERT INTO login_attempts (key) VALUES (%s)"
+    await db.execute(attempt, ("global",))
+    await fails(db, psycopg.errors.UniqueViolation, attempt, ("global",))
+    assert await one(db, "SELECT count, fails, next_at FROM login_attempts") == (0, 0, None)
+
+
+async def test_oauth_events_and_tool_call_identity(db):
+    event = (
+        "INSERT INTO oauth_events (event, client_id, ok, detail, ip) VALUES (%s, %s, %s, %s, %s)"
+    )
+    await db.execute(event, ("register", None, False, "client_secret_post", "testclient"))
+    await db.execute(event, ("token", "a", True, None, None))
+    cur = await db.execute("SELECT event, at <= now() FROM oauth_events ORDER BY id")
+    assert await cur.fetchall() == [("register", True), ("token", True)]
+    await fails(db, psycopg.errors.NotNullViolation, event, ("token", "a", None, None, None))
+    await fails(
+        db,
+        psycopg.errors.UniqueViolation,
+        "INSERT INTO oauth_events (id, event, ok) SELECT min(id), 'x', true FROM oauth_events",
+    )
+
+    # tool_calls: identity columns are optional (in-memory calls have no token).
+    await db.execute("INSERT INTO tool_calls (tool, ok) VALUES ('status', true)")
+    await db.execute(
+        "INSERT INTO tool_calls (tool, ok, client_id, subject) VALUES ('remember', true, 'a', '1')"
+    )
+    cur = await db.execute("SELECT tool, client_id, subject FROM tool_calls ORDER BY tool")
+    assert await cur.fetchall() == [("remember", "a", "1"), ("status", None, None)]
+    assert await one(
+        db, "SELECT indexdef FROM pg_indexes WHERE indexname = 'tool_calls_subject_at_idx'"
+    ) == ("CREATE INDEX tool_calls_subject_at_idx ON public.tool_calls USING btree (subject, at)",)
+
+
 # (text, posts.norm): the only definition of the normalization is the column (005).
 NORM_SAMPLES = [
     (
@@ -317,6 +422,14 @@ async def test_state_defaults_and_set(db):
     assert await get_state(db, "page_chars") == 40000
     assert await get_state(db, "mode_chars") == {"full": 1200, "brief": 300, "headlines": 120}
     assert await get_state(db, "flood_until") is None
+    assert await get_state(db, "oauth_login_until") is None
+    assert await get_state(db, "legacy_enabled") is True
+    assert await get_state(db, "write_limits") == {
+        "mark_read": 20,
+        "remember": 30,
+        "memory_rewrite": 60,
+        "channels": 60,
+    }
     with pytest.raises(KeyError, match="no_such_key"):
         await get_state(db, "no_such_key")
 

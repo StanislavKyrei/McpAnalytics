@@ -33,8 +33,13 @@ services:
     init: true
     # Applies pending migrations, then serves /mcp and /healthz on 8000 (internal network only).
     command: ["python", "-m", "app.mcp"]
+    # OAuth (docs/architecture/oauth.md «Env»): MCP_TOKEN = the legacy Bearer, OAUTH_KEY = the
+    # Fernet key (empty → OAuth login off), MCP_PUBLIC_URL = issuer and resource base.
     environment:
       DATABASE_URL: postgresql://tgreader:${POSTGRES_PASSWORD:-local-only}@postgres:5432/tgreader
+      MCP_TOKEN: ${MCP_TOKEN:-}
+      OAUTH_KEY: ${OAUTH_KEY:-}
+      MCP_PUBLIC_URL: https://${MCP_DOMAIN:-localhost}
     expose:
       - "8000"
     healthcheck:

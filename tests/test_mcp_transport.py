@@ -189,6 +189,10 @@ async def test_every_tool_logged(mcp_db):
     assert "secret note text" not in str(dict((r[0], r[1]) for r in rows)["remember"])
     assert texts["memory_rewrite"] == "OK: card saved · _global · v1"
     assert "secret" not in str(dict((r[0], r[1]) for r in rows)["memory_rewrite"])
+    # The in-memory client sends no token: no caller identity.
+    async with await connect(mcp_db) as conn:
+        cur = await conn.execute("SELECT DISTINCT client_id, subject FROM tool_calls")
+        assert await cur.fetchall() == [(None, None)]
 
 
 async def test_item_error_logged_not_ok(mcp_db):

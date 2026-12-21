@@ -4,6 +4,7 @@ The project is MIT (`LICENSE`, `pyproject.toml` `license`). Checked 07.12.2026 (
 
 | Package / image | Version | Kind | License (SPDX) | MIT-compatible | Note |
 | --- | --- | --- | --- | --- | --- |
+| `cryptography` | 50.0.2 | direct | Apache-2.0 OR BSD-3-Clause | yes | `License-Expression`. Added by P13 (OAuth); was already locked via `pyjwt[crypto]` (from `mcp`). |
 | `mcp` | 2.3.0 | direct | MIT | yes | Metadata `License` + classifier (`License-Expression` empty). |
 | `Telethon` | 1.46.0 | direct | MIT | yes | |
 | `psycopg[binary]` | 3.3.9 | direct | LGPL-3.0-only | yes | Used as an unmodified library, not vendored; distributing the built image carries the LGPL terms (license text, replaceable library). The `psycopg-binary` wheel bundles libpq (PostgreSQL License) and OpenSSL. |

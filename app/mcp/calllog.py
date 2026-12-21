@@ -8,11 +8,14 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from mcp.server.auth.middleware.auth_context import get_access_token
 from psycopg import AsyncConnection
 from psycopg.types.json import Jsonb
 
-from app.common.errors import trace
+from app.common.errors import ToolError, trace
+from app.common.state import get_state
 from app.common.targets import HASH, parse
+from app.oauth.scopes import CHANNELS, READ, needed, require_scope
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +37,17 @@ INVITE_RE = re.compile(
 # `tool_calls.ok` is false if any answer line is an error: a whole-call `ERROR` or a batch item's
 # `<n>. ERROR` (`remember`, `channels` targets; A14).
 ERROR_LINE = re.compile(r"(?m)^(\d+\. )?ERROR")
+# Writes of `tool` by `subject` in the last hour (`state.write_limits`): `ok` rows, `channels`
+# `list` 0, `add` the stored `targets` (as `_over`), else 1; index `tool_calls_subject_at_idx`.
+USED = """
+SELECT COALESCE(sum(CASE WHEN tool <> 'channels' THEN 1
+                         WHEN args->>'action' = 'list' THEN 0
+                         WHEN args->>'action' = 'add' AND jsonb_typeof(args->'targets') = 'array'
+                           THEN jsonb_array_length(args->'targets')
+                         ELSE 1 END), 0)
+FROM tool_calls
+WHERE subject = %(subject)s AND at > now() - interval '1 hour' AND tool = %(tool)s AND ok
+"""
 
 Tool = Callable[..., Awaitable[str]]
 
@@ -83,18 +97,67 @@ def strip_texts(args: dict[str, Any]) -> dict[str, Any]:
 async def _insert(
     conn: AsyncConnection, tool: str, args: dict, ms: int, out_chars: int | None, ok: bool
 ) -> None:
+    """The row with the caller's `client_id`, `subject` from the SDK `get_access_token()` (the
+    token itself is never stored); both NULL without a token (the in-memory `Client(mcp)`)."""
+    token = get_access_token()
+    client_id, subject = (token.client_id, token.subject) if token else (None, None)
     await conn.execute(
-        "INSERT INTO tool_calls (tool, args, ms, out_chars, ok) VALUES (%s, %s, %s, %s, %s)",
-        (tool, Jsonb(strip_texts(args)), ms, out_chars, ok),
+        "INSERT INTO tool_calls (tool, args, ms, out_chars, ok, client_id, subject)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s)",
+        (tool, Jsonb(strip_texts(args)), ms, out_chars, ok, client_id, subject),
     )
+
+
+def _denied(tool: str) -> str | None:
+    """The `insufficient_scope` line if the caller's token lacks the tool's scope, else None.
+    `channels` checks its own scope per action, after `action in ACTIONS`."""
+    if tool == "channels":
+        return None
+    try:
+        require_scope(tool)
+    except ToolError as error:
+        return str(error)
+    return None
+
+
+async def _over(conn: AsyncConnection, tool: str, args: dict[str, Any]) -> str | None:
+    """The `limit` line if this call's writes would pass `write_limits[tool]` for the caller's
+    `subject` in the last hour (`USED`; legacy counts under `legacy`), else None. No check
+    without a token (the in-memory `Client(mcp)`), for a read (`channels list` included), an
+    unknown `channels` action or one the token lacks the scope of (the tool answers those),
+    or a tool missing from `write_limits`. `channels add` counts its `targets`."""
+    token = get_access_token()
+    action = args.get("action") if tool == "channels" else None
+    if token is None or (tool == "channels" and action not in CHANNELS):
+        return None
+    scope = needed(tool, action)
+    if scope == READ or scope not in token.scopes:
+        return None
+    limit = (await get_state(conn, "write_limits")).get(tool)
+    if limit is None:
+        return None
+    targets = args.get("targets")
+    writes = len(targets) if action == "add" and isinstance(targets, list) else 1
+    cur = await conn.execute(USED, {"subject": token.subject, "tool": tool})
+    used = (await cur.fetchone())[0]
+    if used + writes <= limit:
+        return None
+    name = f"{tool} {action}" if action else tool
+    error = ToolError(
+        "limit", f"{name} allows {limit} writes an hour, {used} used", "Wait and retry later"
+    )
+    return str(error)
 
 
 def logged(tool: str) -> Callable[[Tool], Tool]:
     """Turn `async def fn(conn, **args) -> str` into the MCP tool `async def (**args) -> str`.
 
-    The wrapper takes a pool connection, runs `fn` in its transaction and adds a `tool_calls`
-    row in the same commit; `ok` = no output line matches `ERROR_LINE`. An exception rolls
-    the tool back, logs `ok=false`, goes to the server log as `tool <name> failed: ` + `trace`
+    The wrapper takes a pool connection, checks the token's scope (`require_scope`) and the
+    caller's hourly write limit (`_over`): a refusal is the answer line, `fn` is not run,
+    `ok=false`; else it runs `fn` in its transaction. Either way it adds a `tool_calls` row in
+    the same commit; `ok` = no output line matches `ERROR_LINE`. An
+    exception rolls the tool back, logs `ok=false`, goes to the server log as `tool <name>
+    failed: ` + `trace`
     (class and frames, never its text: psycopg `DETAIL` holds row values) and is replaced by
     `RuntimeError("<name> failed (<Class>)")` without a cause, which the SDK logs and answers
     `isError` with only "Error executing tool <name>" (N19; `tests/test_mcp_transport.py`
@@ -111,7 +174,7 @@ def logged(tool: str) -> Callable[[Tool], Tool]:
             async with pool().connection() as conn:
                 start = time.monotonic()
                 try:
-                    out = await fn(conn, **args)
+                    out = _denied(tool) or await _over(conn, tool, args) or await fn(conn, **args)
                 except Exception as e:
                     ms = int((time.monotonic() - start) * 1000)
                     await conn.rollback()

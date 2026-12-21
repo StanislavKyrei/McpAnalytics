@@ -1,14 +1,18 @@
-"""The MCP server: `MCPServer` with the instructions, the DB pool and the ASGI app.
+"""The MCP server: `MCPServer` with the instructions, OAuth, the DB pool and the ASGI app.
 
 Transport: Streamable HTTP, stateless, JSON responses; Host/Origin are checked by Caddy,
 so the SDK's DNS-rebinding check is off. The pool lives in the server lifespan, which the
 HTTP session manager enters once at ASGI startup (in-memory `Client(mcp)`: once per client).
+`/mcp` over HTTP needs a Bearer token (OAuth or legacy `MCP_TOKEN`) checked by `Provider`
+(`docs/architecture/oauth.md` «Server wiring»); the in-memory client has no token.
 """
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 import psycopg
+from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
@@ -16,6 +20,7 @@ from psycopg_pool import AsyncConnectionPool
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
+from starlette.routing import Route
 
 from app.common.db import make_pool
 from app.mcp.calllog import logged
@@ -32,6 +37,9 @@ from app.mcp.tools import (
     search,
     status,
 )
+from app.oauth import config, metadata, pages
+from app.oauth.provider import Provider
+from app.oauth.scopes import OFFLINE, TG_SCOPES
 
 INSTRUCTIONS = """\
 tg-reader: Telegram channel archive and per-channel memory for the user.
@@ -66,7 +74,26 @@ def pool() -> AsyncConnectionPool:
     return _pool
 
 
-mcp = MCPServer(name="tg-reader", instructions=INSTRUCTIONS, lifespan=lifespan)
+PROVIDER = Provider(pool)
+# Only the provider (no `token_verifier`, `required_scopes` or `valid_scopes`): scopes are
+# checked per tool. URLs only from `MCP_PUBLIC_URL` (`app/oauth/config.py`).
+AUTH = AuthSettings(
+    issuer_url=config.ISSUER,
+    resource_server_url=config.RESOURCE,
+    validate_token_resource=True,
+    client_registration_options=ClientRegistrationOptions(
+        enabled=True, default_scopes=[*TG_SCOPES, OFFLINE]
+    ),
+    revocation_options=RevocationOptions(enabled=True),
+)
+
+mcp = MCPServer(
+    name="tg-reader",
+    instructions=INSTRUCTIONS,
+    lifespan=lifespan,
+    auth_server_provider=PROVIDER,
+    auth=AUTH,
+)
 
 # Tools return plain text: structured output off, or the SDK would send every answer twice.
 READ_ONLY = ToolAnnotations(read_only_hint=True)
@@ -119,10 +146,25 @@ async def healthz(_: Request) -> Response:
     return PlainTextResponse("ok")
 
 
+# `/login`, `/consent`: public like every custom route (they check the window themselves).
+for _page in pages.routes(PROVIDER):
+    mcp.custom_route(_page.path, methods=sorted(_page.methods or ()))(_page.endpoint)
+
+
 def build_app() -> Starlette:
-    """A fresh ASGI app (its session manager can run only once): `/mcp` and `/healthz`."""
-    return mcp.streamable_http_app(
+    """A fresh ASGI app (its session manager can run only once): the SDK auth routes
+    (`/authorize`, `/token`, `/register`, `/revoke`), `/mcp` behind a Bearer token, `/healthz`,
+    `/login`, `/consent`; the own metadata routes go first and shadow the SDK ones."""
+    app = mcp.streamable_http_app(
         stateless_http=True,
         json_response=True,
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
     )
+    guarded = any(
+        isinstance(r, Route) and r.path == "/mcp" and isinstance(r.endpoint, RequireAuthMiddleware)
+        for r in app.routes
+    )
+    if not guarded:
+        raise RuntimeError("/mcp is not behind auth. Check AuthSettings and the provider.")
+    app.router.routes[0:0] = metadata.routes()
+    return app
